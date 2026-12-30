@@ -17,6 +17,7 @@ internal static class SequenceChanges
 
         var changes = new List<string>();
         if (before.Name != after.Name) changes.Add($"Name: {before.Name} \u2192 {after.Name}");
+        if (before.Group != after.Group) changes.Add($"Group: {Show(before.Group)} \u2192 {Show(after.Group)}");
         foreach (var step in before.Steps.Where(s => Find(after, s) is null)) changes.Add($"Removed step \"{Title(step)}\"");
         foreach (var step in after.Steps)
         {
@@ -40,6 +41,7 @@ internal static class SequenceChanges
         return changes.Count == 0 ? "" : Join(changes);
 
         string Join(List<string> summary) => string.Join("\n\n", details.Prepend(string.Join("; ", summary)));
+        string Show(string group) => group == "" ? "(blank)" : group;
         string Title(SequenceStep step) => step.GetTitle(getPackageName(step.PackageId));
 
         string DescribeNew(SequenceStep step) => Title(step) + (step.AlwaysRun ? " (runs even if an earlier step fails)" : "")

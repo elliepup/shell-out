@@ -14,19 +14,25 @@
     WindowStartupLocation="CenterOwner">
     <StackPanel Margin="24,0,24,24">
         <StackPanel x:Name="Fields">
-        <Grid>
+        <Grid KeyboardNavigation.TabNavigation="Local">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="2*" />
                 <ColumnDefinition Width="12" />
                 <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="1.5*" />
             </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="4">
+                <Label Content="G_roup (optional)" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=GroupBox}" />
+                <ComboBox x:Name="GroupBox" Style="{StaticResource EditableList}" TabIndex="3" />
+            </StackPanel>
             <StackPanel>
                 <Label Content="_Name" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=NameBox}" />
-                <TextBox x:Name="NameBox" />
+                <TextBox x:Name="NameBox" TabIndex="1" />
             </StackPanel>
             <StackPanel Grid.Column="2">
                 <Label Content="_Version" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=VersionBox}" />
-                <TextBox x:Name="VersionBox" />
+                <TextBox x:Name="VersionBox" TabIndex="2" />
             </StackPanel>
         </Grid>
 

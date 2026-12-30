@@ -102,6 +102,60 @@ public sealed class BatchDeployerTests : IDisposable
     }
 
     [Fact]
+    public void FiltersHistory()
+    {
+        void Add(string name, string computer, DeploymentStatus status, string message, string by = @"D\ann") =>
+            _store.FinishDeployment(_store.StartDeployment(new Package(1, name, "a.msi", ""), computer, by), new(status, message));
+        Add("7-Zip", "PC-1", DeploymentStatus.Succeeded, "Installed.");
+        Add("7-Zip", "PC_2", DeploymentStatus.Failed, "Error 100% bad");
+        Add("VLC", "PC-1", DeploymentStatus.AlreadyInstalled, "Already", @"D\bob");
+        Add("VLC", "PC-3", DeploymentStatus.Skipped, "Skipped");
+        Add("VLC", "PC-4", DeploymentStatus.Cancelled, "Cancelled");
+        _store.StartDeployment(new Sequence(1, "Update", []), "PC-1", @"D\bob");
+
+        var page = _store.GetHistoryPage(new());
+        Assert.Equal((6, 6), (page.Total, page.Items.Length));
+        Assert.Equal([2, 1, 1, 1], Enum.GetValues<HistoryResult>().Select(r => page.Counts[r]));
+        Assert.Equal([@"D\ann", @"D\bob"], page.People);
+
+        page = _store.GetHistoryPage(new(Result: HistoryResult.Failed, Limit: 1));
+        Assert.Equal((6, "PC_2"), (page.Total, Assert.Single(page.Items).Computer));
+        string[] Find(HistoryQuery query) => [.. _store.GetHistory(query).Select(h => $"{h.Name} {h.Computer}")];
+        Assert.Equal(["VLC PC-1"], Find(new("vlc pc-1")));
+        Assert.Equal(["7-Zip PC_2"], Find(new("PC_")));
+        Assert.Equal(["7-Zip PC_2"], Find(new("100%")));
+        Assert.Equal(["Update PC-1", "VLC PC-1"], Find(new(Person: @"d\bob")));
+        Assert.Equal(["Update PC-1", "VLC PC-1"], Find(new(@"D\bob")));
+        Assert.Equal(["Update PC-1"], Find(new(Kind: ItemKind.Sequence)));
+        Assert.Equal(6, Find(new(Since: DateTimeOffset.Now.AddMinutes(-1))).Length);
+        Assert.Empty(Find(new(Since: DateTimeOffset.Now.AddMinutes(1))));
+        Assert.Empty(Find(new("' OR 1=1 --")));
+        Assert.Equal(2, Find(new(Limit: 2)).Length);
+    }
+
+    [Fact]
+    public void SortsOlderChangesIntoAreas()
+    {
+        using (var connection = new SqliteConnection($"Data Source={_path}"))
+        {
+            connection.Open();
+            var command = connection.CreateCommand();
+            command.CommandText = """
+                ALTER TABLE changes DROP COLUMN area;
+                INSERT INTO changes (at, account, subject, description) VALUES
+                    ('2026-01-01T00:00:00.0000000+00:00', 'a', 'App', 'Added, using C:\a.msi'),
+                    ('2026-01-01T00:00:00.0000000+00:00', 'a', 'Update', 'Added, with 2 steps'),
+                    ('2026-01-01T00:00:00.0000000+00:00', 'a', 'Update', 'Removed'),
+                    ('2026-01-01T00:00:00.0000000+00:00', 'a', 'App', 'Scheduled for 1/1/2026 on PC-1'),
+                    ('2026-01-01T00:00:00.0000000+00:00', 'a', 'Server settings', 'PCs at a time: 8 to 2');
+                """;
+            command.ExecuteNonQuery();
+        }
+        Assert.Equal([ChangeArea.Settings, ChangeArea.Schedule, ChangeArea.Sequence, ChangeArea.Sequence, ChangeArea.Package],
+            new Store(_path).GetChangesPage(new()).Items.Select(c => c.Area));
+    }
+
+    [Fact]
     public async Task LimitsParallelDeployments()
     {
         int running = 0, peak = 0;

@@ -13,15 +13,152 @@
     DragOver="OnDragOver"
     Drop="OnDrop"
     Loaded="OnLoaded"
+    PreviewKeyDown="OnPreviewKeyDown"
     Style="{StaticResource AppFrame}"
     WindowStartupLocation="CenterScreen">
 
     <Window.Resources>
-        <CollectionViewSource x:Key="GroupedItems" Source="{Binding Items}">
+        <CollectionViewSource x:Key="GroupedItems" Filter="OnFilterItem" Source="{Binding Items}">
             <CollectionViewSource.GroupDescriptions>
-                <PropertyGroupDescription PropertyName="Group" />
+                <PropertyGroupDescription PropertyName="Header" />
             </CollectionViewSource.GroupDescriptions>
         </CollectionViewSource>
+        <CollectionViewSource x:Key="HistoryByDay" Source="{Binding History.Rows}">
+            <CollectionViewSource.GroupDescriptions>
+                <PropertyGroupDescription PropertyName="Day" />
+            </CollectionViewSource.GroupDescriptions>
+        </CollectionViewSource>
+        <CollectionViewSource x:Key="ChangesByDay" Source="{Binding Changes.Rows}">
+            <CollectionViewSource.GroupDescriptions>
+                <PropertyGroupDescription PropertyName="Day" />
+            </CollectionViewSource.GroupDescriptions>
+        </CollectionViewSource>
+
+        <ContextMenu x:Key="ItemMenu">
+            <MenuItem Click="OnEdit" Header="_Edit…" />
+            <MenuItem Click="OnMoveToGroup" Header="_Move to group…" />
+            <MenuItem Click="OnRemove" Header="_Remove…" />
+        </ContextMenu>
+        <ContextMenu x:Key="GroupMenu">
+            <MenuItem Click="OnRenameGroup" Header="Re_name group…" />
+        </ContextMenu>
+
+        <!-- A group that opens and closes. Instant, because people move through lists quickly. -->
+        <Style x:Key="ItemGroup" TargetType="GroupItem">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="GroupItem">
+                        <StackPanel Margin="0,0,0,4">
+                            <ToggleButton x:Name="Toggle" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" FocusVisualStyle="{StaticResource InnerFocusRing}" IsChecked="{Binding Name.IsExpanded}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="Row" Height="30" Padding="10,0,16,0" Background="Transparent" CornerRadius="6">
+                                            <DockPanel>
+                                                <TextBlock x:Name="Arrow" Width="18" DockPanel.Dock="Left" FontSize="9" TextAlignment="Left"
+                                                           Foreground="{DynamicResource TextTertiary}" Style="{StaticResource Icon}" Text="&#xE70D;" />
+                                                <TextBlock VerticalAlignment="Center" DockPanel.Dock="Right" FontSize="12"
+                                                           Foreground="{DynamicResource TextTertiary}" Text="{Binding ItemCount}" />
+                                                <TextBlock Style="{StaticResource ColumnHeader}" Text="{Binding Name.Title}" TextTrimming="CharacterEllipsis" />
+                                            </DockPanel>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsChecked" Value="False">
+                                                <Setter TargetName="Arrow" Property="Text" Value="&#xE76C;" />
+                                            </Trigger>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Hover}" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ItemsPresenter Visibility="{Binding Name.IsExpanded, Converter={StaticResource VisibleIfTrue}}" />
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding Name.IsCustom}" Value="True">
+                                <Setter TargetName="Toggle" Property="ContextMenu" Value="{StaticResource GroupMenu}" />
+                            </DataTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <GroupStyle x:Key="DayGroup">
+            <GroupStyle.ContainerStyle>
+                <!-- The standard one indents what's under the heading. -->
+                <Style TargetType="GroupItem">
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="GroupItem">
+                                <StackPanel>
+                                    <ContentPresenter x:Name="PART_Header" />
+                                    <ItemsPresenter x:Name="ItemsPresenter" />
+                                </StackPanel>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </GroupStyle.ContainerStyle>
+            <GroupStyle.HeaderTemplate>
+                <DataTemplate>
+                    <Border Padding="20,14,20,8" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
+                        <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" Text="{Binding Name}" />
+                    </Border>
+                </DataTemplate>
+            </GroupStyle.HeaderTemplate>
+        </GroupStyle>
+
+        <!-- Long lists only create the rows in view. -->
+        <Style x:Key="ActivityRows" BasedOn="{StaticResource {x:Type ListBox}}" TargetType="ListBox">
+            <Setter Property="ScrollViewer.CanContentScroll" Value="True" />
+            <Setter Property="VirtualizingPanel.IsVirtualizingWhenGrouping" Value="True" />
+            <Setter Property="ItemContainerStyle" Value="{StaticResource TableRow}" />
+        </Style>
+
+        <DataTemplate DataType="{x:Type local:CategoryChoice}">
+            <RadioButton GroupName="{Binding Tag, RelativeSource={RelativeSource AncestorType=ItemsControl}}" IsChecked="{Binding IsSelected}"
+                         Style="{StaticResource Segment}">
+                <TextBlock>
+                    <Run Text="{Binding Text, Mode=OneWay}" />
+                    <Run FontWeight="Normal" Foreground="{DynamicResource TextTertiary}" Text="{Binding Count, Mode=OneWay, StringFormat=N0}" />
+                </TextBlock>
+            </RadioButton>
+        </DataTemplate>
+        <Style x:Key="CategoryBar" TargetType="ItemsControl">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="ItemsPanel">
+                <Setter.Value>
+                    <ItemsPanelTemplate>
+                        <StackPanel Orientation="Horizontal" />
+                    </ItemsPanelTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="FilterList" BasedOn="{StaticResource {x:Type ComboBox}}" TargetType="ComboBox">
+            <Setter Property="Width" Value="140" />
+            <Setter Property="Margin" Value="8,0,0,0" />
+            <Setter Property="DockPanel.Dock" Value="Right" />
+            <Setter Property="DisplayMemberPath" Value="Text" />
+        </Style>
+
+        <DataTemplate x:Key="RecentRow">
+            <Border Height="44" Padding="20,0" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="32" />
+                        <ColumnDefinition />
+                        <ColumnDefinition Width="130" />
+                        <ColumnDefinition Width="140" />
+                    </Grid.ColumnDefinitions>
+                    <Control HorizontalAlignment="Left" AutomationProperties.Name="{Binding Status}" Style="{StaticResource StateBadge}" ToolTip="{Binding Message}" />
+                    <TextBlock Grid.Column="1" Margin="0,0,12,0" VerticalAlignment="Center" FontWeight="SemiBold" Text="{Binding Name}"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Message}" />
+                    <TextBlock Grid.Column="2" Style="{StaticResource Cell}" Text="{Binding Computer}" ToolTip="{Binding Computer}" />
+                    <TextBlock Grid.Column="3" Style="{StaticResource Cell}" Text="{Binding Started}" ToolTip="{Binding StartedExactly}" />
+                </Grid>
+            </Border>
+        </DataTemplate>
 
         <!-- Pages, listed down the side. Set Tag to an icon. -->
         <Style TargetType="TabItem">
@@ -203,7 +340,7 @@
                     <ColumnDefinition Width="34" />
                     <ColumnDefinition />
                     <ColumnDefinition Width="150" />
-                    <ColumnDefinition Width="160" />
+                    <ColumnDefinition Width="90" />
                     <ColumnDefinition Width="110" />
                     <ColumnDefinition Width="56" />
                 </Grid.ColumnDefinitions>
@@ -215,7 +352,7 @@
                                TextTrimming="CharacterEllipsis" ToolTip="{Binding Message}" />
                 </StackPanel>
                 <TextBlock Grid.Column="2" Style="{StaticResource Cell}" Text="{Binding Computer}" ToolTip="{Binding Computer}" />
-                <TextBlock Grid.Column="3" Style="{StaticResource Cell}" Text="{Binding Started}" ToolTip="{Binding StartedExactly}" />
+                <TextBlock Grid.Column="3" Style="{StaticResource Cell}" Text="{Binding Time}" ToolTip="{Binding StartedExactly}" />
                 <TextBlock Grid.Column="4" Style="{StaticResource Cell}" Text="{Binding Who}" ToolTip="{Binding StartedBy}" />
                 <Button x:Name="LogButton" Grid.Column="5" Padding="0" Click="OnOpenLog" Content="Log" Style="{StaticResource GhostButton}" />
             </Grid>
@@ -229,21 +366,35 @@
         <DataTemplate DataType="{x:Type local:ChangeRow}">
             <Grid>
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="44" />
                     <ColumnDefinition />
-                    <ColumnDefinition Width="160" />
+                    <ColumnDefinition Width="90" />
                     <ColumnDefinition Width="110" />
                     <ColumnDefinition Width="72" />
                 </Grid.ColumnDefinitions>
-                <Button x:Name="DetailsButton" Grid.Column="3" Padding="0" Click="OnShowChange" Content="Details" Style="{StaticResource GhostButton}" />
-                <StackPanel Margin="0,0,24,0" VerticalAlignment="Center">
+                <Button x:Name="DetailsButton" Grid.Column="4" Padding="0" Click="OnShowChange" Content="Details" Style="{StaticResource GhostButton}" />
+                <Border Width="32" Height="32" HorizontalAlignment="Left" VerticalAlignment="Center" Background="{DynamicResource Sunken}" CornerRadius="8">
+                    <TextBlock x:Name="AreaIcon" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="14"
+                               Foreground="{DynamicResource TextSecondary}" Style="{StaticResource Icon}" Text="&#xE7B8;" />
+                </Border>
+                <StackPanel Grid.Column="1" Margin="0,0,24,0" VerticalAlignment="Center">
                     <TextBlock FontWeight="SemiBold" Text="{Binding Subject}" TextTrimming="CharacterEllipsis" />
                     <TextBlock MaxHeight="64" Margin="0,2,0,0" Style="{StaticResource Hint}" Text="{Binding Description}"
                                TextTrimming="CharacterEllipsis" ToolTip="{Binding Description}" />
                 </StackPanel>
-                <TextBlock Grid.Column="1" Style="{StaticResource Cell}" Text="{Binding At}" ToolTip="{Binding AtExactly}" />
-                <TextBlock Grid.Column="2" Style="{StaticResource Cell}" Text="{Binding Who}" ToolTip="{Binding Account}" />
+                <TextBlock Grid.Column="2" Style="{StaticResource Cell}" Text="{Binding Time}" ToolTip="{Binding AtExactly}" />
+                <TextBlock Grid.Column="3" Style="{StaticResource Cell}" Text="{Binding Who}" ToolTip="{Binding Account}" />
             </Grid>
             <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Area}" Value="Sequence">
+                    <Setter TargetName="AreaIcon" Property="Text" Value="&#xE8FD;" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Area}" Value="Schedule">
+                    <Setter TargetName="AreaIcon" Property="Text" Value="&#xE787;" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Area}" Value="Settings">
+                    <Setter TargetName="AreaIcon" Property="Text" Value="&#xE713;" />
+                </DataTrigger>
                 <DataTrigger Binding="{Binding Details}" Value="{x:Null}">
                     <Setter TargetName="DetailsButton" Property="Visibility" Value="Hidden" />
                 </DataTrigger>
@@ -332,20 +483,42 @@
 
                         <Border Style="{StaticResource Card}">
                             <Grid>
-                                <ListBox x:Name="ItemList" Padding="8" AutomationProperties.Name="Packages and sequences"
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition />
+                                </Grid.RowDefinitions>
+                                <Border Padding="12" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
+                                    <local:SearchBox x:Name="ItemSearch" AutomationProperties.Name="Search packages and sequences" Placeholder="Search"
+                                                     Text="{Binding ItemSearch, UpdateSourceTrigger=PropertyChanged}" ToolTip="Search by name, group, or version (Ctrl+F)" />
+                                </Border>
+                                <ListBox x:Name="ItemList" Grid.Row="1" Padding="8" AutomationProperties.Name="Packages and sequences"
                                          IsSynchronizedWithCurrentItem="False" ItemsSource="{Binding Source={StaticResource GroupedItems}}"
                                          SelectedItem="{Binding SelectedRow}">
+                                    <ListBox.ItemContainerStyle>
+                                        <Style BasedOn="{StaticResource {x:Type ListBoxItem}}" TargetType="ListBoxItem">
+                                            <Setter Property="ContextMenu" Value="{StaticResource ItemMenu}" />
+                                        </Style>
+                                    </ListBox.ItemContainerStyle>
                                     <ListBox.GroupStyle>
-                                        <GroupStyle>
-                                            <GroupStyle.HeaderTemplate>
-                                                <DataTemplate>
-                                                    <TextBlock Margin="11,8,0,6" Style="{StaticResource ColumnHeader}" Text="{Binding Name}" />
-                                                </DataTemplate>
-                                            </GroupStyle.HeaderTemplate>
-                                        </GroupStyle>
+                                        <GroupStyle ContainerStyle="{StaticResource ItemGroup}" />
                                     </ListBox.GroupStyle>
                                 </ListBox>
-                                <Button Margin="12" Click="OnAdd">
+                                <TextBlock Grid.Row="1" Text="Nothing matches.">
+                                    <TextBlock.Style>
+                                        <Style BasedOn="{StaticResource EmptyText}" TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HasItems, ElementName=ItemList}" Value="False">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Items.Count}" Value="0">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <Button Grid.Row="1" Margin="12" Click="OnAdd">
                                     <Button.Style>
                                         <Style BasedOn="{StaticResource EmptyButton}" TargetType="Button">
                                             <Setter Property="Visibility" Value="Collapsed" />
@@ -431,6 +604,30 @@
                                             <ItemsControl Focusable="False" ItemsSource="{Binding Targets}" />
                                         </ScrollViewer>
                                     </DockPanel>
+                                    <!-- Until something is deployed, what happened lately is more useful than an empty space. -->
+                                    <DockPanel>
+                                        <DockPanel.Style>
+                                            <Style TargetType="DockPanel">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Targets.Count}" Value="0">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding Recent.Count}" Value="0">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </DockPanel.Style>
+                                        <DockPanel Height="50" Margin="20,0,8,0" DockPanel.Dock="Top">
+                                            <Button VerticalAlignment="Center" Click="OnSeeHistory" Content="See all" DockPanel.Dock="Right"
+                                                    Style="{StaticResource GhostButton}" />
+                                            <TextBlock VerticalAlignment="Center" FontWeight="SemiBold" Text="Recent deployments" />
+                                        </DockPanel>
+                                        <ScrollViewer Focusable="False">
+                                            <ItemsControl Focusable="False" ItemTemplate="{StaticResource RecentRow}" ItemsSource="{Binding Recent}" />
+                                        </ScrollViewer>
+                                    </DockPanel>
                                     <TextBlock>
                                         <Run Text="Each PC's progress shows here. You can close this window while it runs." />
                                         <LineBreak />
@@ -439,9 +636,13 @@
                                             <Style BasedOn="{StaticResource EmptyText}" TargetType="TextBlock">
                                                 <Setter Property="Visibility" Value="Collapsed" />
                                                 <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding Targets.Count}" Value="0">
+                                                    <MultiDataTrigger>
+                                                        <MultiDataTrigger.Conditions>
+                                                            <Condition Binding="{Binding Targets.Count}" Value="0" />
+                                                            <Condition Binding="{Binding Recent.Count}" Value="0" />
+                                                        </MultiDataTrigger.Conditions>
                                                         <Setter Property="Visibility" Value="Visible" />
-                                                    </DataTrigger>
+                                                    </MultiDataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </TextBlock.Style>
@@ -513,11 +714,31 @@
                 </DockPanel>
             </TabItem>
 
-            <TabItem Header="History" Tag="&#xE81C;">
+            <TabItem x:Name="HistoryTab" Header="History" Tag="&#xE81C;">
                 <DockPanel>
                     <StackPanel Margin="0,0,0,20" DockPanel.Dock="Top">
                         <TextBlock Style="{StaticResource PageTitle}" Text="History" />
                         <TextBlock Margin="0,4,0,0" FontSize="13" Style="{StaticResource Hint}" Text="The result for each PC." />
+                    </StackPanel>
+                    <StackPanel Margin="0,0,0,16" DataContext="{Binding History}" DockPanel.Dock="Top">
+                        <DockPanel>
+                            <ComboBox AutomationProperties.Name="When" ItemsSource="{Binding DayChoices}" SelectedValue="{Binding Days}"
+                                      SelectedValuePath="Value" Style="{StaticResource FilterList}" />
+                            <ComboBox AutomationProperties.Name="Who" ItemsSource="{Binding People}" SelectedValue="{Binding Person}"
+                                      SelectedValuePath="Account" Style="{StaticResource FilterList}" />
+                            <ComboBox AutomationProperties.Name="What" ItemsSource="{Binding KindChoices}" SelectedValue="{Binding Kind}"
+                                      SelectedValuePath="Value" Style="{StaticResource FilterList}" />
+                            <local:SearchBox x:Name="HistorySearch" AutomationProperties.Name="Search history" Placeholder="Search by name, computer, or message"
+                                             Text="{Binding Search, UpdateSourceTrigger=PropertyChanged}" ToolTip="Ctrl+F" />
+                        </DockPanel>
+                        <DockPanel Margin="0,12,0,0" LastChildFill="False">
+                            <Border Style="{StaticResource Segments}">
+                                <ItemsControl AutomationProperties.Name="Show" ItemsSource="{Binding Categories}" Style="{StaticResource CategoryBar}"
+                                              Tag="History" />
+                            </Border>
+                            <Button VerticalAlignment="Center" Click="OnClearHistoryFilters" Content="Clear filters" DockPanel.Dock="Right"
+                                    Style="{StaticResource GhostButton}" Visibility="{Binding HasFilters, Converter={StaticResource VisibleIfTrue}}" />
+                        </DockPanel>
                     </StackPanel>
                     <Border Style="{StaticResource Card}">
                         <Grid>
@@ -528,7 +749,7 @@
                                             <ColumnDefinition Width="34" />
                                             <ColumnDefinition />
                                             <ColumnDefinition Width="150" />
-                                            <ColumnDefinition Width="160" />
+                                            <ColumnDefinition Width="90" />
                                             <ColumnDefinition Width="166" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="1" Style="{StaticResource ColumnHeader}" Text="Name" />
@@ -537,31 +758,51 @@
                                         <TextBlock Grid.Column="4" Style="{StaticResource ColumnHeader}" Text="Started by" />
                                     </Grid>
                                 </Border>
-                                <ListBox x:Name="HistoryList" AutomationProperties.Name="Deployment history"
-                                         ItemContainerStyle="{StaticResource TableRow}" ItemsSource="{Binding History}" />
+                                <DockPanel Height="48" Margin="20,0,12,0" DataContext="{Binding History}" DockPanel.Dock="Bottom" LastChildFill="False"
+                                           Visibility="{Binding CanShowMore, Converter={StaticResource VisibleIfTrue}}">
+                                    <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource TextTertiary}" FontSize="12" Text="{Binding Showing}" />
+                                    <Button VerticalAlignment="Center" Click="OnMoreHistory" Content="Show more" DockPanel.Dock="Right"
+                                            Style="{StaticResource GhostButton}" />
+                                </DockPanel>
+                                <ListBox x:Name="HistoryList" AutomationProperties.Name="History" IsSynchronizedWithCurrentItem="False"
+                                         ItemsSource="{Binding Source={StaticResource HistoryByDay}}" Style="{StaticResource ActivityRows}">
+                                    <ListBox.GroupStyle>
+                                        <StaticResource ResourceKey="DayGroup" />
+                                    </ListBox.GroupStyle>
+                                </ListBox>
                             </DockPanel>
-                            <TextBlock Text="Nothing has been deployed yet.">
-                                <TextBlock.Style>
-                                    <Style BasedOn="{StaticResource EmptyText}" TargetType="TextBlock">
-                                        <Setter Property="Visibility" Value="Collapsed" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding History.Count}" Value="0">
-                                                <Setter Property="Visibility" Value="Visible" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </TextBlock.Style>
-                            </TextBlock>
+                            <TextBlock Style="{StaticResource EmptyText}" Text="Nothing has been deployed yet."
+                                       Visibility="{Binding History.IsEmpty, Converter={StaticResource VisibleIfTrue}}" />
+                            <TextBlock Style="{StaticResource EmptyText}" Text="Nothing matches these filters."
+                                       Visibility="{Binding History.HasNoMatches, Converter={StaticResource VisibleIfTrue}}" />
                         </Grid>
                     </Border>
                 </DockPanel>
             </TabItem>
 
-            <TabItem Header="Changes" Tag="&#xE70F;">
+            <TabItem x:Name="ChangesTab" Header="Changes" Tag="&#xE70F;">
                 <DockPanel>
                     <StackPanel Margin="0,0,0,20" DockPanel.Dock="Top">
                         <TextBlock Style="{StaticResource PageTitle}" Text="Changes" />
                         <TextBlock Margin="0,4,0,0" FontSize="13" Style="{StaticResource Hint}" Text="Who changed packages, sequences, schedules, and settings on this server." />
+                    </StackPanel>
+                    <StackPanel Margin="0,0,0,16" DataContext="{Binding Changes}" DockPanel.Dock="Top">
+                        <DockPanel>
+                            <ComboBox AutomationProperties.Name="When" ItemsSource="{Binding DayChoices}" SelectedValue="{Binding Days}"
+                                      SelectedValuePath="Value" Style="{StaticResource FilterList}" />
+                            <ComboBox AutomationProperties.Name="Who" ItemsSource="{Binding People}" SelectedValue="{Binding Person}"
+                                      SelectedValuePath="Account" Style="{StaticResource FilterList}" />
+                            <local:SearchBox x:Name="ChangeSearch" AutomationProperties.Name="Search changes" Placeholder="Search by name or what changed"
+                                             Text="{Binding Search, UpdateSourceTrigger=PropertyChanged}" ToolTip="Ctrl+F" />
+                        </DockPanel>
+                        <DockPanel Margin="0,12,0,0" LastChildFill="False">
+                            <Border Style="{StaticResource Segments}">
+                                <ItemsControl AutomationProperties.Name="Show" ItemsSource="{Binding Categories}" Style="{StaticResource CategoryBar}"
+                                              Tag="Changes" />
+                            </Border>
+                            <Button VerticalAlignment="Center" Click="OnClearChangeFilters" Content="Clear filters" DockPanel.Dock="Right"
+                                    Style="{StaticResource GhostButton}" Visibility="{Binding HasFilters, Converter={StaticResource VisibleIfTrue}}" />
+                        </DockPanel>
                     </StackPanel>
                     <Border Style="{StaticResource Card}">
                         <Grid>
@@ -569,30 +810,33 @@
                                 <Border Style="{StaticResource TableHeader}">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="44" />
                                             <ColumnDefinition />
-                                            <ColumnDefinition Width="160" />
+                                            <ColumnDefinition Width="90" />
                                             <ColumnDefinition Width="182" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Style="{StaticResource ColumnHeader}" Text="Change" />
-                                        <TextBlock Grid.Column="1" Style="{StaticResource ColumnHeader}" Text="When" />
-                                        <TextBlock Grid.Column="2" Style="{StaticResource ColumnHeader}" Text="Who" />
+                                        <TextBlock Grid.Column="1" Style="{StaticResource ColumnHeader}" Text="Change" />
+                                        <TextBlock Grid.Column="2" Style="{StaticResource ColumnHeader}" Text="When" />
+                                        <TextBlock Grid.Column="3" Style="{StaticResource ColumnHeader}" Text="Who" />
                                     </Grid>
                                 </Border>
-                                <ListBox x:Name="ChangeList" AutomationProperties.Name="Changes"
-                                         ItemContainerStyle="{StaticResource TableRow}" ItemsSource="{Binding Changes}" />
+                                <DockPanel Height="48" Margin="20,0,12,0" DataContext="{Binding Changes}" DockPanel.Dock="Bottom" LastChildFill="False"
+                                           Visibility="{Binding CanShowMore, Converter={StaticResource VisibleIfTrue}}">
+                                    <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource TextTertiary}" FontSize="12" Text="{Binding Showing}" />
+                                    <Button VerticalAlignment="Center" Click="OnMoreChanges" Content="Show more" DockPanel.Dock="Right"
+                                            Style="{StaticResource GhostButton}" />
+                                </DockPanel>
+                                <ListBox x:Name="ChangeList" AutomationProperties.Name="Changes" IsSynchronizedWithCurrentItem="False"
+                                         ItemsSource="{Binding Source={StaticResource ChangesByDay}}" Style="{StaticResource ActivityRows}">
+                                    <ListBox.GroupStyle>
+                                        <StaticResource ResourceKey="DayGroup" />
+                                    </ListBox.GroupStyle>
+                                </ListBox>
                             </DockPanel>
-                            <TextBlock Text="No changes yet.">
-                                <TextBlock.Style>
-                                    <Style BasedOn="{StaticResource EmptyText}" TargetType="TextBlock">
-                                        <Setter Property="Visibility" Value="Collapsed" />
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding Changes.Count}" Value="0">
-                                                <Setter Property="Visibility" Value="Visible" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </TextBlock.Style>
-                            </TextBlock>
+                            <TextBlock Style="{StaticResource EmptyText}" Text="No changes yet."
+                                       Visibility="{Binding Changes.IsEmpty, Converter={StaticResource VisibleIfTrue}}" />
+                            <TextBlock Style="{StaticResource EmptyText}" Text="Nothing matches these filters."
+                                       Visibility="{Binding Changes.HasNoMatches, Converter={StaticResource VisibleIfTrue}}" />
                         </Grid>
                     </Border>
                 </DockPanel>

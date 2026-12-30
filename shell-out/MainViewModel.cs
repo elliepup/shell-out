@@ -37,6 +37,20 @@ public static class Friendly
         return $"{day}, {date:t}";
     }
 
+    /// <summary>For a heading above everything from that day.</summary>
+    public static string Day(DateTimeOffset at)
+    {
+        var date = at.LocalDateTime.Date;
+        return (DateTime.Today - date).Days switch
+        {
+            0 => "Today",
+            1 => "Yesterday",
+            _ => date.ToString(date.Year == DateTime.Today.Year ? "dddd, MMMM d" : "MMMM d, yyyy")
+        };
+    }
+
+    public static string Time(DateTimeOffset at) => at.LocalDateTime.ToString("t");
+
     public static string ExactDate(DateTimeOffset at) => at.LocalDateTime.ToString("f");
 
     /// <summary>Leaves out the domain.</summary>
@@ -84,8 +98,37 @@ public sealed class TargetRow(string computer) : Observable
     };
 }
 
+/// <summary>A heading in the list of packages and sequences.</summary>
+/// <param name="name">The group's name, or blank for items without one.</param>
+/// <param name="title">What the heading says.</param>
+public sealed class GroupHeader(string name, string title, bool isExpanded, Action changed) : Observable
+{
+    private bool _isExpanded = isExpanded, _isSearching;
+
+    public string Name => name;
+    public string Title => title;
+    /// <summary>Someone made this group, so it can be renamed.</summary>
+    public bool IsCustom => name != "";
+    /// <summary>Tells a group called "Packages" from the packages that have none.</summary>
+    public string Key => IsCustom ? $"group:{name}" : title;
+
+    /// <summary>Always open during a search, so matches aren't hidden.</summary>
+    public bool IsExpanded
+    {
+        get => _isExpanded || _isSearching;
+        set
+        {
+            if (_isSearching || _isExpanded == value) return;
+            Set(ref _isExpanded, value);
+            changed();
+        }
+    }
+
+    public bool IsSearching { set { _isSearching = value; Notify(nameof(IsExpanded)); } }
+}
+
 /// <summary>Something to deploy: a package or a sequence.</summary>
-public abstract class ItemRow(ItemKind kind, long id, string name) : Observable
+public abstract class ItemRow(ItemKind kind, long id, string name, string group) : Observable
 {
     private string _status = "";
     private bool _hasUpdate;
@@ -93,27 +136,38 @@ public abstract class ItemRow(ItemKind kind, long id, string name) : Observable
     public ItemKind ItemKind => kind;
     public long Id => id;
     public string Name => name;
-    public string Group => kind == ItemKind.Package ? "Packages" : "Sequences";
+    /// <summary>Blank for none.</summary>
+    public string Group => group;
+    public GroupHeader? Header { get; set; }
+    public ItemReference Reference => new(kind, id);
+    /// <summary>Other text that a search can find it by.</summary>
+    protected virtual string Keywords => "";
+
+    /// <summary>Whether every word is somewhere in its name, group, or details.</summary>
+    public bool Matches(string search) => search.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+        .All(word => $"{name}\n{group}\n{Status}\n{Keywords}".Contains(word, StringComparison.CurrentCultureIgnoreCase));
     public string Status { get => _status; protected set => Set(ref _status, value); }
     public bool HasUpdate { get => _hasUpdate; protected set => Set(ref _hasUpdate, value); }
 }
 
 public sealed class SequenceRow : ItemRow
 {
-    public SequenceRow(Sequence sequence) : base(ItemKind.Sequence, sequence.Id, sequence.Name)
+    public SequenceRow(Sequence sequence) : base(ItemKind.Sequence, sequence.Id, sequence.Name, sequence.Group)
     {
         Sequence = sequence;
         Status = sequence.Steps.Count == 1 ? "1 step" : $"{sequence.Steps.Count} steps";
     }
 
     public Sequence Sequence { get; }
+    protected override string Keywords => string.Join("\n", Sequence.Steps.Select(s => s.Name));
 }
 
 /// <summary>A saved package and whether it's out of date.</summary>
-public sealed class PackageRow(Package package) : ItemRow(ItemKind.Package, package.Id, package.Name)
+public sealed class PackageRow(Package package) : ItemRow(ItemKind.Package, package.Id, package.Name, package.Group)
 {
     public Package Package { get; } = package;
     public string Kind { get; } = InstallerType.IsMsi(package.InstallerPath) ? "MSI" : "EXE";
+    protected override string Keywords => $"{Package.WingetId}\n{Kind}";
 
     /// <param name="webError">Why the package's web page couldn't be checked, if it couldn't.</param>
     public void Show(UpdateStatus update, string? webError)
@@ -138,6 +192,8 @@ public sealed class PackageRow(Package package) : ItemRow(ItemKind.Package, pack
 public sealed class HistoryRow(HistoryEntry entry)
 {
     public TargetState State { get; } = TargetRow.StateOf(entry.Result.Status);
+    public string Day { get; } = Friendly.Day(entry.StartedAt);
+    public string Time { get; } = Friendly.Time(entry.StartedAt);
     public string Started { get; } = Friendly.Date(entry.StartedAt);
     public string StartedExactly { get; } = Friendly.ExactDate(entry.StartedAt);
     public string Name { get; } = entry.Name;
@@ -161,11 +217,13 @@ public sealed class HistoryRow(HistoryEntry entry)
 /// <summary>A record of who changed what, worded for display.</summary>
 public sealed class ChangeRow(Change change)
 {
-    public string At { get; } = Friendly.Date(change.At);
+    public string Day { get; } = Friendly.Day(change.At);
+    public string Time { get; } = Friendly.Time(change.At);
     public string AtExactly { get; } = Friendly.ExactDate(change.At);
     public string Account { get; } = change.Account;
     public string Who { get; } = Friendly.Account(change.Account);
     public string Subject { get; } = change.Subject;
+    public ChangeArea Area { get; } = change.Area;
     public string Description { get; } = change.Description.Split('\n')[0];
     /// <summary>Everything about the change, or null if the description already says it all.</summary>
     public string? Details { get; } = change.Description.Contains('\n') ? change.Description : null;
@@ -207,12 +265,16 @@ public sealed class ScheduleRow(Schedule schedule)
 public sealed record Choice(string Text, int Value);
 
 /// <summary>Shows what the server is doing and passes on requests. The server does all the work.</summary>
-public sealed class MainViewModel(ServerClient server) : Observable
+public sealed class MainViewModel : Observable
 {
+    private ServerClient _server;
     // One refresh at a time, so an older answer can't replace a newer one.
     private readonly SemaphoreSlim _refreshing = new(1);
     private ItemRow? _selectedRow;
     private long? _runId;
+    private readonly Dictionary<string, GroupHeader> _headers = [];
+    private readonly HashSet<string> _collapsed;
+    private string _itemSearch = "";
     private long _packagesRevision, _historyRevision, _schedulesRevision;
     private string _computers = "", _summary = "", _updateMessage = "", _connectionMessage = "Connecting…", _accountMessage = "";
     private double _progress;
@@ -220,13 +282,27 @@ public sealed class MainViewModel(ServerClient server) : Observable
     private DateTime _today = DateTime.Today;
     private bool _isConnected, _hasFailed, _isStarting, _isRunning, _force, _isChecking;
 
-    public ServerClient Server => server;
-    /// <summary>Packages, then sequences.</summary>
+    /// <param name="collapsedGroups">Keys of the groups that start out closed.</param>
+    public MainViewModel(ServerClient server, IEnumerable<string>? collapsedGroups = null)
+    {
+        _server = server;
+        _collapsed = [.. collapsedGroups ?? []];
+        History = new(ReloadLists);
+        Changes = new(ReloadLists);
+    }
+
+    /// <summary>Raised when someone opens or closes a group, with the ones now closed.</summary>
+    public event Action<string[]>? CollapsedGroupsChanged;
+
+    public ServerClient Server => _server;
+    /// <summary>Groups by name, then packages and sequences without one.</summary>
     public ObservableCollection<ItemRow> Items { get; } = [];
     public ObservableCollection<TargetRow> Targets { get; } = [];
-    public ObservableCollection<HistoryRow> History { get; } = [];
+    public HistoryList History { get; }
+    /// <summary>The latest few deployments, whatever the history is filtered by.</summary>
+    public ObservableCollection<HistoryRow> Recent { get; } = [];
     public ObservableCollection<ScheduleRow> Schedules { get; } = [];
-    public ObservableCollection<ChangeRow> Changes { get; } = [];
+    public ChangeList Changes { get; }
 
     public Choice[] ParallelChoices { get; } = [.. new[] { 1, 2, 4, 8, 16, 32 }.Select(n => new Choice(n == 1 ? "1 PC" : $"{n} PCs", n))];
     public Choice[] TimeoutChoices { get; } =
@@ -260,6 +336,19 @@ public sealed class MainViewModel(ServerClient server) : Observable
         get => _selectedRow;
         set { Set(ref _selectedRow, value); Notify(nameof(HasSelection)); Notify(nameof(CanDeploy)); Notify(nameof(CanSchedule)); }
     }
+
+    /// <summary>Filters the list of packages and sequences.</summary>
+    public string ItemSearch
+    {
+        get => _itemSearch;
+        set
+        {
+            Set(ref _itemSearch, value);
+            foreach (var header in _headers.Values) header.IsSearching = value.Trim() != "";
+        }
+    }
+
+    public string[] GroupNames => [.. Items.Select(i => i.Group).Where(g => g != "").Distinct().Order(StringComparer.CurrentCultureIgnoreCase)];
 
     public string UpdateMessage { get => _updateMessage; private set => Set(ref _updateMessage, value); }
     public bool CanCheckUpdates { get => !_isChecking; private set => Set(ref _isChecking, !value); }
@@ -304,13 +393,13 @@ public sealed class MainViewModel(ServerClient server) : Observable
     };
 
     /// <summary>Without the domain, so it fits.</summary>
-    public string ServerName => server.Computer == "" ? "This PC" : server.Computer.Split('.')[0];
-    public string ServerDetail => $"Server: {(server.Computer == "" ? "this PC" : server.Computer)}. Click to change it.";
-    public string ServerDescription => server.Computer == "" ? "Using the server on this PC." : $"Using {server.Computer}.";
+    public string ServerName => _server.Computer == "" ? "This PC" : _server.Computer.Split('.')[0];
+    public string ServerDetail => $"Server: {(_server.Computer == "" ? "this PC" : _server.Computer)}. Click to change it.";
+    public string ServerDescription => _server.Computer == "" ? "Using the server on this PC." : $"Using {_server.Computer}.";
     public string ServerStatus => IsConnected ? "Connected" : HasFailed ? "Not connected" : "Connecting…";
 
     /// <summary>What to do if there's no connection.</summary>
-    public string ConnectionHint => "This window connects by itself once the server is ready." + (server.Computer == ""
+    public string ConnectionHint => "This window connects by itself once the server is ready." + (_server.Computer == ""
         ? " To set it up on this PC, run ShellOut.Server.exe install as an administrator. Or choose a server on another PC."
         : "");
 
@@ -320,15 +409,16 @@ public sealed class MainViewModel(ServerClient server) : Observable
         await _refreshing.WaitAsync();
         try
         {
-            server.Dispose();
-            server = client;
+            _server.Dispose();
+            _server = client;
             _runId = null;
             _packagesRevision = _historyRevision = _schedulesRevision = 0;
             Items.Clear();
             Targets.Clear();
-            History.Clear();
+            History.Reset();
+            Recent.Clear();
             Schedules.Clear();
-            Changes.Clear();
+            Changes.Reset();
             Summary = "";
             IsRunning = false;
             Notify(nameof(ServerName));
@@ -358,32 +448,31 @@ public sealed class MainViewModel(ServerClient server) : Observable
         await _refreshing.WaitAsync();
         try
         {
-            var state = await server.GetStateAsync(_runId);
+            var state = await _server.GetStateAsync(_runId);
             // Load the lists again after midnight, or "Today" would be wrong.
-            if (_today != DateTime.Today) (_today, _historyRevision, _schedulesRevision) = (DateTime.Today, -1, -1);
-            if (state.PackagesRevision != _packagesRevision || state.SchedulesRevision != _schedulesRevision)
-            {
-                var changes = await server.GetChangesAsync();
-                Changes.Clear();
-                foreach (var change in changes) Changes.Add(new(change));
-            }
+            var isNewDay = _today != DateTime.Today;
+            if (isNewDay) (_today, _historyRevision, _schedulesRevision) = (DateTime.Today, -1, -1);
+            if (state.PackagesRevision != _packagesRevision || state.SchedulesRevision != _schedulesRevision || Changes.NeedsLoad)
+                await Changes.LoadAsync(_server, isNewDay);
             if (state.PackagesRevision != _packagesRevision)
             {
-                Options = await server.GetOptionsAsync();
-                ShowItems(await server.GetPackagesAsync(), await server.GetSequencesAsync());
+                Options = await _server.GetOptionsAsync();
+                ShowItems(await _server.GetPackagesAsync(), await _server.GetSequencesAsync());
                 _packagesRevision = state.PackagesRevision;
             }
             ShowRun(state.Run);
             if (state.HistoryRevision != _historyRevision && !IsRunning)
             {
-                var history = await server.GetHistoryAsync();
-                History.Clear();
-                foreach (var entry in history) History.Add(new(entry));
+                var recent = await _server.GetHistoryAsync(new(Limit: 20));
+                Recent.Clear();
+                foreach (var entry in recent.Items) Recent.Add(new(entry));
+                await History.LoadAsync(_server, isNewDay);
                 _historyRevision = state.HistoryRevision;
             }
+            else if (History.NeedsLoad) await History.LoadAsync(_server);
             if (state.SchedulesRevision != _schedulesRevision)
             {
-                var schedules = await server.GetSchedulesAsync();
+                var schedules = await _server.GetSchedulesAsync();
                 Schedules.Clear();
                 foreach (var schedule in schedules) Schedules.Add(new(schedule));
                 _schedulesRevision = state.SchedulesRevision;
@@ -413,18 +502,27 @@ public sealed class MainViewModel(ServerClient server) : Observable
     public async Task ShowSavedAsync(ItemKind kind, long id)
     {
         await RefreshAsync();
-        SelectedRow = Items.FirstOrDefault(r => r.ItemKind == kind && r.Id == id) ?? SelectedRow;
+        if (Items.FirstOrDefault(r => r.ItemKind == kind && r.Id == id) is not { } row) return;
+        if (!row.Matches(ItemSearch)) ItemSearch = "";
+        row.Header!.IsExpanded = true;
+        SelectedRow = row;
+    }
+
+    public async Task SetGroupAsync(IEnumerable<ItemRow> items, string group)
+    {
+        await _server.SetGroupAsync(new([.. items.Select(i => i.Reference)], group));
+        await RefreshAsync();
     }
 
     public async Task DeleteAsync(ItemRow item)
     {
-        await (item.ItemKind == ItemKind.Sequence ? server.DeleteSequenceAsync(item.Id) : server.DeletePackageAsync(item.Id));
+        await (item.ItemKind == ItemKind.Sequence ? _server.DeleteSequenceAsync(item.Id) : _server.DeletePackageAsync(item.Id));
         await RefreshAsync();
     }
 
     public async Task RemoveScheduleAsync(Schedule schedule)
     {
-        await server.RemoveScheduleAsync(schedule.Id);
+        await _server.RemoveScheduleAsync(schedule.Id);
         await RefreshAsync();
     }
 
@@ -432,7 +530,7 @@ public sealed class MainViewModel(ServerClient server) : Observable
     {
         try
         {
-            await server.SaveOptionsAsync(options);
+            await _server.SaveOptionsAsync(options);
         }
         catch (ServerException)
         {
@@ -444,7 +542,7 @@ public sealed class MainViewModel(ServerClient server) : Observable
 
     public async Task CheckForUpdatesAsync()
     {
-        await server.CheckForUpdatesAsync();
+        await _server.CheckForUpdatesAsync();
         await RefreshAsync();
     }
 
@@ -453,7 +551,7 @@ public sealed class MainViewModel(ServerClient server) : Observable
         if (!CanDeploy) return;
         await StartAsync(async () =>
         {
-            var run = await server.StartRunAsync(new(SelectedRow!.Id, BatchDeployer.ParseComputers(Computers), Force, SelectedRow.ItemKind));
+            var run = await _server.StartRunAsync(new(SelectedRow!.Id, BatchDeployer.ParseComputers(Computers), Force, SelectedRow.ItemKind));
             _runId = run.Id;
         });
     }
@@ -461,12 +559,12 @@ public sealed class MainViewModel(ServerClient server) : Observable
     /// <summary>Tries the failed PCs again, using any changes made to the package or sequence since.</summary>
     public async Task RetryAsync()
     {
-        if (CanRetry && _runId is { } id) await StartAsync(() => server.RetryRunAsync(id));
+        if (CanRetry && _runId is { } id) await StartAsync(() => _server.RetryRunAsync(id));
     }
 
     public async Task CancelAsync()
     {
-        if (_runId is { } id) await server.CancelRunAsync(id);
+        if (_runId is { } id) await _server.CancelRunAsync(id);
     }
 
     private async Task StartAsync(Func<Task> start)
@@ -493,15 +591,47 @@ public sealed class MainViewModel(ServerClient server) : Observable
     private void ShowItems(PackageState[] packages, Sequence[] sequences)
     {
         var selected = SelectedRow;
-        Items.Clear();
+        var rows = new List<ItemRow>();
         foreach (var package in packages)
         {
             var row = new PackageRow(package.Package);
             row.Show(package.Update, package.WebError);
+            rows.Add(row);
+        }
+        rows.AddRange(sequences.Select(s => new SequenceRow(s)));
+
+        Items.Clear();
+        // Sorting keeps the order within each group: packages by name, then sequences by name.
+        foreach (var row in rows.OrderBy(r => r.Group == "").ThenBy(r => r.Group, StringComparer.CurrentCultureIgnoreCase))
+        {
+            row.Header = GetHeader(row);
             Items.Add(row);
         }
-        foreach (var sequence in sequences) Items.Add(new SequenceRow(sequence));
-        SelectedRow = Items.FirstOrDefault(r => r.ItemKind == selected?.ItemKind && r.Id == selected.Id) ?? Items.FirstOrDefault();
+        SelectedRow = Items.FirstOrDefault(r => r.Reference == selected?.Reference)
+            ?? Items.FirstOrDefault(r => r.Matches(ItemSearch));
+    }
+
+    /// <summary>Reuses headings, so they stay open or closed.</summary>
+    private GroupHeader GetHeader(ItemRow row)
+    {
+        var title = row.Group != "" ? row.Group : row.ItemKind == ItemKind.Package ? "Packages" : "Sequences";
+        var key = row.Group != "" ? $"group:{row.Group}" : title;
+        if (_headers.TryGetValue(key, out var header)) return header;
+        GroupHeader? added = null;
+        added = new(row.Group, title, !_collapsed.Contains(key), () =>
+        {
+            if (added!.IsExpanded) _collapsed.Remove(key);
+            else _collapsed.Add(key);
+            CollapsedGroupsChanged?.Invoke([.. _collapsed]);
+        });
+        added.IsSearching = ItemSearch.Trim() != "";
+        return _headers[key] = added;
+    }
+
+    /// <summary>Loads history and changes with the filters they have now.</summary>
+    private async void ReloadLists()
+    {
+        if (IsConnected) await RefreshAsync(); // Otherwise they load once it connects.
     }
 
     private void ShowRun(RunState? run)

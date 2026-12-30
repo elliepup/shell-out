@@ -88,13 +88,17 @@ public static class ServerHost
         api.MapPost("/packages", (Package package, HttpContext context) =>
         {
             package = Validate(package, catalog, account);
-            var before = package.Id == 0 ? null : store.GetPackages().Find(p => p.Id == package.Id)
-                ?? throw new ServerException("Someone removed that package.");
-            var saved = store.SavePackage(package);
-            if (PackageChanges.Describe(before, saved) is { Length: > 0 } change)
-                store.AddChange(GetUser(context), before?.Name ?? saved.Name, change);
-            updates.PackageChanged(saved.Id);
-            return saved;
+            lock (savingItems)
+            {
+                package = package with { Group = CleanGroup(package.Group, new ItemReference(ItemKind.Package, package.Id)) };
+                var before = package.Id == 0 ? null : store.GetPackages().Find(p => p.Id == package.Id)
+                    ?? throw new ServerException("Someone removed that package.");
+                package = store.SavePackage(package);
+                if (PackageChanges.Describe(before, package) is { Length: > 0 } change)
+                    store.AddChange(GetUser(context), ChangeArea.Package, before?.Name ?? package.Name, change);
+            }
+            updates.PackageChanged(package.Id);
+            return package;
         });
         api.MapDelete("/packages/{id:long}", (long id, HttpContext context) =>
         {
@@ -105,7 +109,7 @@ public static class ServerHost
                     throw new ServerException($"The sequence {user.Name} installs this package. Take it out of there first.");
                 if (store.GetPackages().Find(p => p.Id == id) is not { } package) return Results.NoContent();
                 store.DeletePackage(id);
-                store.AddChange(GetUser(context), package.Name, "Removed");
+                store.AddChange(GetUser(context), ChangeArea.Package, package.Name, "Removed");
             }
             updates.PackageChanged(id);
             return Results.NoContent();
@@ -123,9 +127,9 @@ public static class ServerHost
                     throw new ServerException("One of the packages in this sequence was removed. Choose another one.");
                 var before = sequence.Id == 0 ? null : store.GetSequences().Find(s => s.Id == sequence.Id)
                     ?? throw new ServerException("Someone removed that sequence.");
-                sequence = store.SaveSequence(sequence);
+                sequence = store.SaveSequence(sequence with { Group = CleanGroup(sequence.Group, new ItemReference(ItemKind.Sequence, sequence.Id)) });
                 if (SequenceChanges.Describe(before, sequence, id => packages.GetValueOrDefault(id)) is { Length: > 0 } change)
-                    store.AddChange(GetUser(context), before?.Name ?? sequence.Name, change);
+                    store.AddChange(GetUser(context), ChangeArea.Sequence, before?.Name ?? sequence.Name, change);
             }
             updates.Changed();
             return sequence;
@@ -137,16 +141,40 @@ public static class ServerHost
             store.DeleteSequence(id);
             // Kept in full, because scripts can't be found anywhere else afterwards.
             var packages = store.GetPackages().ToDictionary(p => p.Id, p => p.Name);
-            store.AddChange(GetUser(context), sequence.Name, SequenceChanges.DescribeRemoved(sequence, i => packages.GetValueOrDefault(i)));
+            store.AddChange(GetUser(context), ChangeArea.Sequence, sequence.Name, SequenceChanges.DescribeRemoved(sequence, i => packages.GetValueOrDefault(i)));
             updates.Changed();
             return Results.NoContent();
+        });
+
+        api.MapPost("/groups", (GroupRequest request, HttpContext context) =>
+        {
+            lock (savingItems)
+            {
+                var group = CleanGroup(request.Group, request.Items ?? []);
+                foreach (var item in request.Items ?? [])
+                {
+                    // Anything someone removed in the meantime is skipped.
+                    if (item.Kind == ItemKind.Package && store.GetPackages().Find(p => p.Id == item.Id) is { } package)
+                        Record(ChangeArea.Package, package.Name, PackageChanges.Describe(package, store.SavePackage(package with { Group = group })));
+                    else if (item.Kind == ItemKind.Sequence && store.GetSequences().Find(s => s.Id == item.Id) is { } sequence)
+                        Record(ChangeArea.Sequence, sequence.Name,
+                            SequenceChanges.Describe(sequence, store.SaveSequence(sequence with { Group = group }), _ => null));
+                }
+            }
+            updates.Changed();
+            return Results.NoContent();
+
+            void Record(ChangeArea area, string name, string change)
+            {
+                if (change != "") store.AddChange(GetUser(context), area, name, change);
+            }
         });
 
         api.MapPost("/installers", async (string name, HttpRequest request, CancellationToken cancel) =>
             Results.Json(await SaveUploadAsync(data, name, request.Body, cancel), ServerApi.Json));
 
-        api.MapGet("/history", () => store.GetHistory());
-        api.MapGet("/changes", () => store.GetChanges());
+        api.MapPost("/history", (HistoryQuery query) => store.GetHistoryPage(query));
+        api.MapPost("/changes", (ChangeQuery query) => store.GetChangesPage(query));
         api.MapGet("/options", () => store.GetOptions());
         api.MapPost("/options", (ServerOptions options, HttpContext context) =>
         {
@@ -156,7 +184,7 @@ public static class ServerHost
                 if (options.DescribeChangesFrom(store.GetOptions()) is not { Length: > 0 } change) return Results.NoContent();
                 store.SaveOptions(options);
                 deployer.Options = options;
-                store.AddChange(GetUser(context), "Server settings", change);
+                store.AddChange(GetUser(context), ChangeArea.Settings, "Server settings", change);
             }
             updates.Changed();
             return Results.NoContent();
@@ -206,6 +234,18 @@ public static class ServerHost
         api.MapPost("/releases", (Package package, CancellationToken cancel) => downloader.GetLatestAsync(package, cancel));
         api.MapPost("/downloads", (DownloadRequest request, HttpContext context) =>
             DownloadAsync(downloader, data, request, context));
+
+        // Uses the spelling an existing group has, so "browsers" doesn't end up next to "Browsers".
+        // Ignores the items being moved, so correcting a group's capital letters works.
+        string CleanGroup(string? name, params ItemReference[] moving)
+        {
+            name = (name ?? "").Trim();
+            if (name.Length > 60) throw new ServerException("Use a shorter group name.");
+            return store.GetPackages().Select(p => (Item: new ItemReference(ItemKind.Package, p.Id), p.Group))
+                .Concat(store.GetSequences().Select(s => (Item: new ItemReference(ItemKind.Sequence, s.Id), s.Group)))
+                .Where(x => !moving.Contains(x.Item)).Select(x => x.Group)
+                .FirstOrDefault(g => g.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? name;
+        }
 
         void CheckNotScheduled(ItemKind kind, long id)
         {

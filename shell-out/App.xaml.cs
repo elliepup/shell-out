@@ -19,7 +19,7 @@ public partial class App : Application
                 MessageBoxButton.OK, MessageBoxImage.Error);
         };
 
-        new MainWindow(new MainViewModel(new ServerClient(settings.Server)), computer => new ServerClient(computer),
+        new MainWindow(new MainViewModel(new ServerClient(settings.Server), settings.CollapsedGroups), computer => new ServerClient(computer),
             AppSettings.DefaultPath).Show();
     }
 }

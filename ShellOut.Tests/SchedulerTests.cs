@@ -87,7 +87,7 @@ public sealed class SchedulerTests : IAsyncLifetime
         await TickAsync(Night.AddMinutes(1));
         Assert.Equal(["PC-1", "PC-2"], _deployed.Order());
         Assert.Empty(await _client.GetSchedulesAsync());
-        Assert.All(await _client.GetHistoryAsync(), h => Assert.Equal(added.CreatedBy, h.StartedBy));
+        Assert.All((await _client.GetHistoryAsync()).Items, h => Assert.Equal(added.CreatedBy, h.StartedBy));
     }
 
     [Fact]
@@ -102,7 +102,7 @@ public sealed class SchedulerTests : IAsyncLifetime
 
         await TickAsync(Night.AddMinutes(10));
         await TickAsync(Night.AddMinutes(20));
-        Assert.Equal(4, (await _client.GetHistoryAsync()).Length); // Waiting adds nothing to the history.
+        Assert.Equal(4, (await _client.GetHistoryAsync()).Items.Length); // Waiting adds nothing to the history.
 
         _off.Remove("PC-2", out _);
         await TickAsync(Night.AddMinutes(30));
@@ -180,7 +180,7 @@ public sealed class SchedulerTests : IAsyncLifetime
         await _client.RemoveScheduleAsync(id);
         await work;
         Assert.Empty(await _client.GetSchedulesAsync());
-        Assert.Equal(DeploymentStatus.Cancelled, Assert.Single(await _client.GetHistoryAsync()).Result.Status);
+        Assert.Equal(DeploymentStatus.Cancelled, Assert.Single((await _client.GetHistoryAsync()).Items).Result.Status);
     }
 
     [Fact]

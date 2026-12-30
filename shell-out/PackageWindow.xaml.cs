@@ -22,8 +22,9 @@ public partial class PackageWindow : AppWindow
     private string _serverPath;
     private (string Local, string Server)? _uploaded;
 
+    /// <param name="groups">Groups to suggest.</param>
     /// <param name="newInstaller">An installer on this PC to start with.</param>
-    public PackageWindow(Package package, ServerClient server, string? newInstaller = null)
+    public PackageWindow(Package package, ServerClient server, IEnumerable<string> groups, string? newInstaller = null)
     {
         InitializeComponent();
         _server = server;
@@ -31,6 +32,8 @@ public partial class PackageWindow : AppWindow
         Package = package;
         Title = package.Id == 0 ? "Add package" : "Edit package";
         (NameBox.Text, OptionsBox.Text, InstallerBox.Text) = (package.Name, package.Arguments, newInstaller ?? package.InstallerPath);
+        GroupBox.ItemsSource = groups;
+        GroupBox.Text = package.Group;
         ShowOptionsHint();
         CodesBox.Text = string.Join(", ", package.SuccessCodes);
         (VersionBox.Text, WingetBox.Text) = (package.Version, package.WingetId);
@@ -200,6 +203,7 @@ public partial class PackageWindow : AppWindow
             await SaveAsync(path, isOnServer, Package with
             {
                 Name = name,
+                Group = GroupBox.Text.Trim(),
                 Arguments = OptionsBox.Text.Trim(),
                 Version = VersionBox.Text.Trim(),
                 WingetId = WingetBox.Text.Trim(),

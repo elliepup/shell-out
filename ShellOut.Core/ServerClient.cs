@@ -69,11 +69,14 @@ public sealed class ServerClient(string computer = "", string pipeName = ServerA
 
     public Task DeleteSequenceAsync(long id) => SendAsync(HttpMethod.Delete, $"sequences/{id}");
 
-    public Task<HistoryEntry[]> GetHistoryAsync(CancellationToken cancel = default) =>
-        SendAsync<HistoryEntry[]>(HttpMethod.Get, "history", null, cancel);
+    /// <summary>Lists packages and sequences under another group.</summary>
+    public Task SetGroupAsync(GroupRequest request) => SendAsync<JsonElement?>(HttpMethod.Post, "groups", request, default);
 
-    public Task<Change[]> GetChangesAsync(CancellationToken cancel = default) =>
-        SendAsync<Change[]>(HttpMethod.Get, "changes", null, cancel);
+    public Task<ActivityPage<HistoryEntry, HistoryResult>> GetHistoryAsync(HistoryQuery? query = null, CancellationToken cancel = default) =>
+        SendAsync<ActivityPage<HistoryEntry, HistoryResult>>(HttpMethod.Post, "history", query ?? new(), cancel);
+
+    public Task<ActivityPage<Change, ChangeArea>> GetChangesAsync(ChangeQuery? query = null, CancellationToken cancel = default) =>
+        SendAsync<ActivityPage<Change, ChangeArea>>(HttpMethod.Post, "changes", query ?? new(), cancel);
 
     public Task<ServerOptions> GetOptionsAsync(CancellationToken cancel = default) =>
         SendAsync<ServerOptions>(HttpMethod.Get, "options", null, cancel);
