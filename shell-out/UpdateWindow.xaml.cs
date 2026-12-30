@@ -6,7 +6,8 @@ using ShellOut.Core;
 namespace shell_out;
 
 /// <summary>
-/// Downloads and verifies a new installer, then waits for approval before using it.
+/// Downloads and verifies an installer, then waits for approval before using it.
+/// Works for updates, and for new packages that don't have an installer yet.
 /// <see cref="Package"/> holds the updated package if the dialog returns true.
 /// </summary>
 public partial class UpdateWindow : Window
@@ -23,11 +24,13 @@ public partial class UpdateWindow : Window
         Package = package;
         _downloader = downloader;
         _folder = folder;
-        Title = $"Update {package.Name}";
+        Title = $"{(IsNew ? "Get" : "Update")} {package.Name}";
         VersionText.Text = package.Name;
     }
 
     public Package Package { get; private set; }
+
+    private bool IsNew => Package.InstallerPath == "";
 
     private AppInstaller? Installer => InstallerList.SelectedItem as AppInstaller;
 
@@ -37,7 +40,9 @@ public partial class UpdateWindow : Window
         try
         {
             _release = await _downloader.GetLatestAsync(Package, _cancel.Token);
-            VersionText.Text = $"{Package.Name}: {(Package.Version == "" ? "unknown version" : Package.Version)} to {_release.Version}";
+            VersionText.Text = IsNew
+                ? $"{Package.Name} {_release.Version}"
+                : $"{Package.Name}: {(Package.Version == "" ? "unknown version" : Package.Version)} to {_release.Version}";
             var checks = Package.Checks.Count(c => AppRelease.FollowsVersion(c, Package));
             ChecksText.Text = checks == 0 ? "" : $"{checks} of this package's checks will look for {_release.Version} instead.";
             Choices.IsEnabled = true;
@@ -62,7 +67,7 @@ public partial class UpdateWindow : Window
         OptionsBox.Text = AppRelease.GetOptions(Package, installer);
         ActionButton.Content = "_Download";
         ActionButton.IsEnabled = true;
-        ShowStatus("Nothing changes until you approve the download.");
+        ShowStatus(IsNew ? "" : "Nothing changes until you approve the download.");
     }
 
     private async void OnAction(object sender, RoutedEventArgs e)
@@ -95,7 +100,7 @@ public partial class UpdateWindow : Window
             var (signer, oldSigner, fileVersion) = await Task.Run(() => (InstallerSignature.GetSigner(path),
                 InstallerSignature.GetSigner(Package.InstallerPath), InstallerType.ReadVersion(path)));
             _downloaded = path;
-            ActionButton.Content = "_Update package";
+            ActionButton.Content = IsNew ? "_Use installer" : "_Update package";
             ShowStatus(installer.Sha256 is not null
                 ? $"Downloaded, and it matches the hash winget published. {DescribeSigner(signer, oldSigner)}"
                 : $"Downloaded. {DescribeSigner(signer, oldSigner)} {DescribeWebDownload(signer, release.Version, fileVersion)}");

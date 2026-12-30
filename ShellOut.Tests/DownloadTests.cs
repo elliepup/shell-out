@@ -63,6 +63,7 @@ public sealed class DownloadTests : IDisposable
     [InlineData(@"\\files\vlc-win64.msi", "64-bit MSI")]
     [InlineData(@"C:\vlc-win32.exe", "32-bit EXE")]
     [InlineData(@"C:\setup.exe", "64-bit EXE")]
+    [InlineData("", "64-bit MSI")] // A new package.
     [InlineData(@"C:\app-x86.msi", "64-bit MSI")] // The same type matters more.
     public void PicksTheClosestInstaller(string current, string expected) =>
         Assert.Equal(expected, AppRelease.FromManifest("App", Manifest)

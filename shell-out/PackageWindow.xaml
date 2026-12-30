@@ -37,10 +37,13 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBox x:Name="InstallerBox" TextChanged="OnInstallerChanged" />
-            <Button Grid.Column="1" Margin="8,0,0,0" Click="OnBrowse" Content="_Browse…"
-                    Style="{StaticResource PressableButton}" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button Margin="8,0,0,0" Click="OnBrowse" Content="_Browse…" Style="{StaticResource PressableButton}" />
+                <Button Margin="8,0,0,0" Click="OnGetFromWinget" Content="_Get from winget…"
+                        Style="{StaticResource PressableButton}" />
+            </StackPanel>
         </Grid>
-        <TextBlock Style="{StaticResource Hint}" Text="An MSI or EXE file on this PC or a network share." />
+        <TextBlock Style="{StaticResource Hint}" Text="An MSI or EXE on this PC or a network share. Winget can download one and fill in the rest." />
 
         <Grid Margin="0,16,0,0">
             <Grid.ColumnDefinitions>

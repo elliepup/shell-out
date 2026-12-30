@@ -12,17 +12,19 @@ namespace shell_out;
 /// <summary>Adds or edits a package. <see cref="Package"/> holds the result if the dialog returns true.</summary>
 public partial class PackageWindow : Window
 {
-    private readonly ObservableCollection<Check> _checks;
+    private ObservableCollection<Check> _checks;
 
     private readonly WingetCatalog _catalog;
-    private readonly WebChecker _webChecker;
+    private readonly InstallerDownloader _downloader;
+    private readonly string _downloadFolder;
     private WebRule? _web;
     private string _webVersion = "";
 
-    public PackageWindow(Package package, WingetCatalog catalog, WebChecker webChecker)
+    /// <param name="downloadFolder">Where to keep installers downloaded from winget.</param>
+    public PackageWindow(Package package, WingetCatalog catalog, InstallerDownloader downloader, string downloadFolder)
     {
         InitializeComponent();
-        (_catalog, _webChecker) = (catalog, webChecker);
+        (_catalog, _downloader, _downloadFolder) = (catalog, downloader, downloadFolder);
         Package = package;
         Title = package.Id == 0 ? "Add package" : "Edit package";
         (NameBox.Text, OptionsBox.Text, InstallerBox.Text) = (package.Name, package.Arguments, package.InstallerPath);
@@ -49,6 +51,36 @@ public partial class PackageWindow : Window
         SuggestDetails(dialog.FileName);
     }
 
+    /// <summary>Finds an app, downloads its installer, and fills in everything we know about it.</summary>
+    private void OnGetFromWinget(object sender, RoutedEventArgs e)
+    {
+        var search = new WingetWindow(_catalog, NameBox.Text.Trim()) { Owner = this };
+        if (search.ShowDialog() != true) return;
+
+        TryParseCodes(CodesBox.Text, out var codes);
+        var draft = Package with
+        {
+            Name = NameBox.Text.Trim() is { Length: > 0 } name ? name : search.Selected!.Name,
+            InstallerPath = InstallerBox.Text.Trim().Trim('"'),
+            Arguments = OptionsBox.Text.Trim(),
+            Version = VersionBox.Text.Trim(),
+            WingetId = search.Selected!.Id,
+            Web = null,
+            SuccessCodes = codes,
+            Checks = [.. _checks]
+        };
+        var download = new UpdateWindow(draft, _downloader, _downloadFolder) { Owner = this };
+        if (download.ShowDialog() != true) return;
+
+        var result = download.Package;
+        (NameBox.Text, InstallerBox.Text, OptionsBox.Text) = (result.Name, result.InstallerPath, result.Arguments);
+        (VersionBox.Text, WingetBox.Text) = (result.Version, result.WingetId);
+        CodesBox.Text = string.Join(", ", result.SuccessCodes);
+        CheckList.ItemsSource = _checks = [.. result.Checks];
+        CheckList.SelectedIndex = 0;
+        ErrorText.Text = "";
+    }
+
     private void OnFindWinget(object sender, RoutedEventArgs e)
     {
         var dialog = new WingetWindow(_catalog, NameBox.Text.Trim()) { Owner = this };
@@ -57,7 +89,7 @@ public partial class PackageWindow : Window
 
     private void OnWebPage(object sender, RoutedEventArgs e)
     {
-        var dialog = new WebRuleWindow(_web, _webChecker) { Owner = this };
+        var dialog = new WebRuleWindow(_web, _downloader.Web) { Owner = this };
         if (dialog.ShowDialog() == true) UseWebPage(dialog.Rule, dialog.Version);
     }
 

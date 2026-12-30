@@ -48,7 +48,7 @@ public partial class MainWindow : Window
 
     private void EditPackage(Package package)
     {
-        var dialog = new PackageWindow(package, _model.Catalog, _model.Downloader.Web) { Owner = this };
+        var dialog = new PackageWindow(package, _model.Catalog, _model.Downloader, InstallerDownloader.DefaultFolder) { Owner = this };
         if (dialog.ShowDialog() == true) _model.SavePackage(dialog.Package);
         else _model.ShowUpdates(); // The catalog may have been downloaded to search it.
     }

@@ -23,7 +23,10 @@ public sealed record AppInstaller(string Url, string? Sha256, string Architectur
 /// <summary>A version of an app, and the ways to install it for everyone on a PC.</summary>
 public sealed record AppRelease(string Id, string Version, IReadOnlyList<AppInstaller> Installers)
 {
-    /// <summary>The installer most like the package's current one: same type first, then 32 or 64-bit.</summary>
+    /// <summary>
+    /// The installer most like the package's current one: same type first, then 32 or 64-bit.
+    /// New packages prefer an MSI, because it installs silently and we can tell which version a PC has.
+    /// </summary>
     public AppInstaller? FindClosest(Package package)
     {
         var name = Path.GetFileName(package.InstallerPath).ToLowerInvariant();
@@ -31,8 +34,9 @@ public sealed record AppRelease(string Id, string Version, IReadOnlyList<AppInst
             : Regex.IsMatch(name, "x64|win64|amd64|x86_64|64-?bit") ? "x64"
             : Regex.IsMatch(name, "x86|win32|ia32|32-?bit") ? "x86"
             : "x64";
+        var preferMsi = package.InstallerPath == "" || InstallerType.IsMsi(package.InstallerPath);
         return Installers
-            .OrderByDescending(i => i.IsMsi == InstallerType.IsMsi(package.InstallerPath))
+            .OrderByDescending(i => i.IsMsi == preferMsi)
             .ThenByDescending(i => i.Architecture == architecture)
             .ThenByDescending(i => i.Architecture is "x64" or "neutral")
             .ThenByDescending(i => i.Language is null || i.Language.StartsWith("en"))
