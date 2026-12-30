@@ -101,6 +101,7 @@ public static class ServerHost
                     store.AddChange(GetUser(context), ChangeArea.Package, before?.Name ?? package.Name, change);
             }
             updates.PackageChanged(package.Id);
+            scheduler.Rename(ItemKind.Package, package.Id, package.Name);
             return package;
         });
         api.MapDelete("/packages/{id:long}", (long id, HttpContext context) =>
@@ -135,6 +136,7 @@ public static class ServerHost
                     store.AddChange(GetUser(context), ChangeArea.Sequence, before?.Name ?? sequence.Name, change);
             }
             updates.Changed();
+            scheduler.Rename(ItemKind.Sequence, sequence.Id, sequence.Name);
             return sequence;
         });
         api.MapDelete("/sequences/{id:long}", (long id, HttpContext context) =>

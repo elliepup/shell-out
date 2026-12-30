@@ -248,7 +248,7 @@ public sealed class ScheduleRow(Schedule schedule, IReadOnlyList<ComputerGroup> 
 
     public string Status { get; } = schedule.State switch
     {
-        ScheduleState.Waiting => "Scheduled",
+        ScheduleState.Waiting => schedule.Repeat is null ? "Scheduled" : "Weekly",
         ScheduleState.Running => "Deploying now",
         ScheduleState.Retrying => "Waiting for PCs",
         _ => "Needs attention"
@@ -257,6 +257,7 @@ public sealed class ScheduleRow(Schedule schedule, IReadOnlyList<ComputerGroup> 
     public string Detail { get; } = string.Join(" ", new[]
     {
         schedule.Note,
+        schedule.Repeat is { } repeat ? $"{char.ToUpper(repeat.Describe()[0])}{repeat.Describe()[1..]}, on" : "",
         schedule.State == ScheduleState.Retrying
             ? $"Off so far. Trying again at {schedule.NextAt.LocalDateTime:t}, and giving up on "
               + $"{schedule.StartAt.AddMinutes(schedule.RetryMinutes).LocalDateTime:dddd} at "

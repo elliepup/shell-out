@@ -35,7 +35,10 @@ public enum ScheduleState
     Ended
 }
 
-/// <summary>A deployment that starts by itself. It's deleted once it finishes normally.</summary>
+/// <summary>
+/// A deployment that starts by itself. It's deleted once it finishes normally.
+/// A weekly one stays, and adds a separate schedule each time it's due, which then works like any other.
+/// </summary>
 /// <param name="ItemId">The package or sequence to deploy.</param>
 /// <param name="Name">What that was called at the time.</param>
 /// <param name="Computers">The PCs still to do.</param>
@@ -47,6 +50,10 @@ public sealed record Schedule(long Id, long ItemId, string Name, string[] Comput
 {
     /// <summary>Groups whose PCs are added at the start. Empty after that, because the PCs are then in the list.</summary>
     public long[] GroupIds { get; init; } = [];
+    /// <summary>When it repeats, or null if it only runs once. The start is then the next time.</summary>
+    public WeeklyRepeat? Repeat { get; init; }
+    /// <summary>The weekly schedule that added this one, or 0.</summary>
+    public long ParentId { get; init; }
 }
 
 /// <summary>Something a person changed, kept so it's clear who did what.</summary>
@@ -130,6 +137,8 @@ public sealed class Store
         AddColumn("deployments", "kind", "Package");
         AddColumn("schedules", "kind", "Package");
         AddColumn("schedules", "group_ids", "[]");
+        AddColumn("schedules", "repeat", "null");
+        AddColumn("schedules", "parent_id", "0");
         AddColumn("packages", "group_name", "");
         AddColumn("sequences", "group_name", "");
         // Earlier versions didn't record the area, but how they worded a change shows it.
@@ -345,28 +354,32 @@ public sealed class Store
 
     /// <summary>Soonest first.</summary>
     public List<Schedule> GetSchedules() => [.. Query("""
-        SELECT id, package_id, package_name, computers, force, start_at, retry_minutes, created_by, next_at, state, note, kind, group_ids
+        SELECT id, package_id, package_name, computers, force, start_at, retry_minutes, created_by, next_at, state, note, kind, group_ids, repeat, parent_id
         FROM schedules
         """,
         r => new Schedule(r.GetInt64(0), r.GetInt64(1), r.GetString(2),
             JsonSerializer.Deserialize<string[]>(r.GetString(3), Json) ?? [], r.GetBoolean(4), r.GetDateTimeOffset(5),
             r.GetInt32(6), r.GetString(7), r.GetDateTimeOffset(8), Enum.Parse<ScheduleState>(r.GetString(9)), r.GetString(10),
             Enum.Parse<ItemKind>(r.GetString(11)))
-            { GroupIds = JsonSerializer.Deserialize<long[]>(r.GetString(12), Json) ?? [] })
+            {
+                GroupIds = JsonSerializer.Deserialize<long[]>(r.GetString(12), Json) ?? [],
+                Repeat = JsonSerializer.Deserialize<WeeklyRepeat>(r.GetString(13), Json), ParentId = r.GetInt64(14)
+            })
         .OrderBy(s => s.NextAt)];
 
     public Schedule AddSchedule(Schedule schedule) => schedule with
     {
         Id = Query("""
             INSERT INTO schedules (package_id, package_name, computers, force, start_at, retry_minutes, created_by,
-                next_at, state, note, kind, group_ids)
-            VALUES ($item, $name, $computers, $force, $start, $retry, $by, $next, $state, $note, $kind, $groups) RETURNING id
+                next_at, state, note, kind, group_ids, repeat, parent_id)
+            VALUES ($item, $name, $computers, $force, $start, $retry, $by, $next, $state, $note, $kind, $groups, $repeat, $parent) RETURNING id
             """, r => r.GetInt64(0),
             ("$item", schedule.ItemId), ("$name", schedule.Name), ("$kind", schedule.Kind.ToString()),
             ("$computers", JsonSerializer.Serialize(schedule.Computers, Json)), ("$force", schedule.Force),
             ("$start", Format(schedule.StartAt)), ("$retry", schedule.RetryMinutes), ("$by", schedule.CreatedBy),
             ("$next", Format(schedule.NextAt)), ("$state", schedule.State.ToString()), ("$note", schedule.Note),
-            ("$groups", JsonSerializer.Serialize(schedule.GroupIds, Json)))[0]
+            ("$groups", JsonSerializer.Serialize(schedule.GroupIds, Json)),
+            ("$repeat", JsonSerializer.Serialize(schedule.Repeat, Json)), ("$parent", schedule.ParentId))[0]
     };
 
     /// <summary>Saves how far a schedule has got.</summary>
@@ -378,6 +391,26 @@ public sealed class Store
         ("$computers", JsonSerializer.Serialize(schedule.Computers, Json)), ("$next", Format(schedule.NextAt)),
         ("$state", schedule.State.ToString()), ("$note", schedule.Note), ("$id", schedule.Id),
         ("$groups", JsonSerializer.Serialize(schedule.GroupIds, Json))).Count > 0;
+
+    /// <summary>Moves a weekly schedule to its next time and adds a separate one for this time, both or neither.</summary>
+    /// <param name="replaced">Earlier ones it added, which this one takes over from.</param>
+    public void AddOccurrence(Schedule occurrence, DateTimeOffset next, IEnumerable<long> replaced) => Execute($"""
+        BEGIN IMMEDIATE;
+        DELETE FROM schedules WHERE id IN ({string.Join(", ", replaced)});
+        INSERT INTO schedules (package_id, package_name, computers, force, start_at, retry_minutes, created_by,
+            next_at, state, note, kind, group_ids, repeat, parent_id)
+        SELECT package_id, package_name, computers, force, $start, retry_minutes, created_by, $start, $state, $note, kind, group_ids, 'null', id
+            FROM schedules WHERE id = $parent;
+        UPDATE schedules SET start_at = $next, next_at = $next WHERE id = $parent;
+        COMMIT;
+        """,
+        ("$start", Format(occurrence.StartAt)), ("$state", occurrence.State.ToString()), ("$note", occurrence.Note),
+        ("$parent", occurrence.ParentId), ("$next", Format(next)));
+
+    /// <summary>Keeps schedules in step with the name of what they deploy.</summary>
+    public void RenameScheduled(ItemKind kind, long itemId, string name) => Execute(
+        "UPDATE schedules SET package_name = $name WHERE kind = $kind AND package_id = $id",
+        ("$name", name), ("$kind", kind.ToString()), ("$id", itemId));
 
     public void DeleteSchedule(long id) => Execute("DELETE FROM schedules WHERE id = $id", ("$id", id));
 
