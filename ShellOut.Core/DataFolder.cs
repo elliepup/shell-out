@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 
 namespace ShellOut.Core;
@@ -46,19 +47,20 @@ public sealed record DataFolder(string Root)
             var packages = store.GetPackages();
             foreach (var package in packages.Where(p => !p.InstallerPath.StartsWith(@"\\")))
             {
-                if (!File.Exists(package.InstallerPath))
+                if (source.Locate(package.InstallerPath) is not { } installer)
                 {
                     messages.Add($"Couldn't find the installer for {package.Name}: {package.InstallerPath}");
                     continue;
                 }
                 var target = Path.Combine(Packages, "Imported", package.Id.ToString(), Path.GetFileName(package.InstallerPath));
-                Copy(package.InstallerPath, target);
+                Copy(installer, target);
                 store.SavePackage(package with { InstallerPath = target });
             }
-            foreach (var log in store.GetLogPaths().Where(File.Exists))
+            foreach (var log in store.GetLogPaths())
             {
+                if (source.Locate(log) is not { } file) continue;
                 var target = Path.Combine(Logs, Path.GetFileName(log));
-                Copy(log, target);
+                Copy(file, target);
                 store.ReplaceLogPath(log, target);
             }
 
@@ -72,6 +74,24 @@ public sealed record DataFolder(string Root)
             SqliteConnection.ClearAllPools();
             File.Delete(temporary);
         }
+    }
+
+    /// <summary>Finds a file listed in this folder's database, which may have come from another PC.</summary>
+    private string? Locate(string path) => GetLocations(path).FirstOrDefault(File.Exists);
+
+    internal IEnumerable<string> GetLocations(string path)
+    {
+        // Through \\PC\C$, a path such as D:\app.msi means that PC's D drive, not ours.
+        if (Regex.Match(Root, @"^(\\\\[^\\]+)\\[A-Za-z]\$(\\|$)") is { Success: true } share)
+        {
+            if (path.Length > 2 && path[1] == ':') yield return $@"{share.Groups[1].Value}\{path[0]}${path[2..]}";
+            yield break;
+        }
+        // The whole folder may have been moved or copied.
+        foreach (var folder in new[] { "Packages", "Logs" })
+            if (path.IndexOf($@"\ShellOut\{folder}\", StringComparison.OrdinalIgnoreCase) is >= 0 and var i)
+                yield return Path.Combine(Root, path[(i + @"\ShellOut\".Length)..]);
+        yield return path;
     }
 
     private static void Copy(string source, string target)

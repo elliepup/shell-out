@@ -23,7 +23,7 @@ public sealed class SchedulerTests : IAsyncLifetime
     private WebApplication? _server;
     private Package _package = null!;
 
-    public SchedulerTests() => _client = new(_pipe);
+    public SchedulerTests() => _client = new("", _pipe);
 
     private Scheduler Scheduler => _server!.Services.GetRequiredService<Scheduler>();
 

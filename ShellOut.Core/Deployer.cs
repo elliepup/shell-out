@@ -124,6 +124,8 @@ public static partial class Deployer
             throw new DeployException($"One of the package's checks isn't valid. {problem}");
     }
 
+    public static bool IsValidName(string computer) => ComputerNamePattern().IsMatch(computer);
+
     /// <summary>A quick test of whether a PC is on.</summary>
     public static async Task<bool> IsReachableAsync(string computer, CancellationToken cancel = default)
     {

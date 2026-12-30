@@ -89,7 +89,7 @@
                    Foreground="{DynamicResource TextFillColorPrimaryBrush}" Text="{Binding ConnectionMessage}"
                    TextAlignment="Center" TextWrapping="Wrap" />
         <TextBlock Margin="0,12,0,0" FontSize="14" Style="{StaticResource Hint}" TextAlignment="Center"
-                   Text="This window connects by itself once the server is ready. To set the server up, run ShellOut.Server.exe install as an administrator." />
+                   Text="{Binding ConnectionHint}" />
     </StackPanel>
     <TabControl x:Name="Tabs" Margin="16,8,16,16" Visibility="{Binding IsConnected, Converter={StaticResource VisibleIfTrue}}">
         <TabItem Header="Deploy">
@@ -308,5 +308,8 @@
             </DockPanel>
         </TabItem>
     </TabControl>
+    <!-- Beside the tabs, and still there when disconnected. -->
+    <Button Margin="0,6,40,0" HorizontalAlignment="Right" VerticalAlignment="Top" Click="OnChooseServer"
+            Content="{Binding ServerLabel}" Style="{StaticResource PressableButton}" />
     </Grid>
 </Window>

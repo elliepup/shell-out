@@ -11,6 +11,7 @@ const string usage = """
                                                 your packages and history, or those in another data folder.
     ShellOut.Server allow <account>             Lets an account or group connect. They'll be able to run software as
                                                 SYSTEM on every PC the server can manage.
+    ShellOut.Server remote on|off               Lets the same accounts connect from other PCs, or stops them.
     ShellOut.Server uninstall                   Removes the service and keeps its data.
     ShellOut.Server                             Runs in this window, just for you, until you press Ctrl+C.
     """;
@@ -31,6 +32,9 @@ try
         case ["allow", var account]:
             ServiceSetup.Allow(account);
             return 0;
+        case ["remote", "on" or "off"]:
+            ServiceSetup.SetRemote(args[1] == "on");
+            return 0;
         case ["uninstall"]:
             ServiceSetup.Uninstall();
             return 0;
@@ -50,8 +54,9 @@ static async Task RunAsync()
 {
     var isService = WindowsServiceHelpers.IsWindowsService();
     var data = isService ? DataFolder.ForService : DataFolder.ForCurrentUser;
-    var allowed = isService ? ServerSettings.Read(data).AllowedAccounts.Select(a => new SecurityIdentifier(a)) : [];
-    await using var app = ServerHost.Build(data, ServerApi.PipeName, allowed);
+    var settings = isService ? ServerSettings.Read(data) : new([]);
+    await using var app = ServerHost.Build(data, ServerApi.PipeName,
+        settings.AllowedAccounts.Select(a => new SecurityIdentifier(a)), allowRemote: settings.AllowRemote);
     if (!isService) Console.WriteLine($"Using {data.Root}. Press Ctrl+C to stop.");
     await app.RunAsync();
 }

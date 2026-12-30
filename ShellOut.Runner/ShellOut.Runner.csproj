@@ -1,7 +1,10 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<!-- Always uses the .NET Framework built into Windows, even when the server is published with its own .NET. -->
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="RuntimeIdentifier;SelfContained">
 
   <!-- Runs on target PCs. .NET Framework is used because Windows already includes it. -->
   <PropertyGroup>
+    <RuntimeIdentifier></RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
     <OutputType>Exe</OutputType>
     <TargetFramework>net472</TargetFramework>
     <LangVersion>latest</LangVersion>

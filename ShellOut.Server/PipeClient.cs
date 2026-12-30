@@ -6,6 +6,9 @@ using Microsoft.Win32.SafeHandles;
 
 namespace ShellOut.Server;
 
+/// <param name="IsWeakSignIn">Connected from another PC using NTLM, which can be forged in ways Kerberos can't.</param>
+internal sealed record Caller(string Name, bool IsWeakSignIn);
+
 /// <summary>Finds out which Windows account is at the other end of a pipe.</summary>
 internal static class PipeClient
 {
@@ -16,7 +19,7 @@ internal static class PipeClient
     /// NamedPipeServerStream.RunAsClient isn't used because .NET code that runs as the client can't open files,
     /// not even .NET's own. This only holds the client's identity long enough to copy it.
     /// </remarks>
-    public static string GetUserName(NamedPipeServerStream pipe)
+    public static Caller Identify(NamedPipeServerStream pipe)
     {
         RevertToSelf(); // Loads what the calls below need while we're still ourselves.
         SafeAccessTokenHandle token;
@@ -37,8 +40,16 @@ internal static class PipeClient
         {
             if (!opened) throw new Win32Exception(error);
             using var identity = new WindowsIdentity(token.DangerousGetHandle());
-            return identity.Name;
+            return new(identity.Name, IsWeakSignIn(identity.Groups!.Select(g => g.Value)));
         }
+    }
+
+    /// <summary>Windows adds these groups to show how someone signed in.</summary>
+    internal static bool IsWeakSignIn(IEnumerable<string> groups)
+    {
+        const string network = "S-1-5-2", ntlm = "S-1-5-64-10";
+        var all = groups.ToHashSet();
+        return all.Contains(network) && all.Contains(ntlm);
     }
 
     [DllImport("advapi32", SetLastError = true)]

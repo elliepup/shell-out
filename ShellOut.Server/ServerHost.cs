@@ -11,6 +11,7 @@ namespace ShellOut.Server;
 
 /// <summary>
 /// The server itself. Apps connect over a named pipe, which Windows only opens for accounts we allow.
+/// From other PCs, the pipe goes over Windows file sharing, which handles signing in and protects the connection.
 /// Anyone allowed can run software as SYSTEM on every PC the server's account can manage.
 /// </summary>
 public static class ServerHost
@@ -20,9 +21,10 @@ public static class ServerHost
     /// <param name="web">Replaces the internet in tests.</param>
     /// <param name="isReachable">Replaces the test of whether a PC is on.</param>
     /// <param name="time">Replaces the clock in tests.</param>
+    /// <param name="allowRemote">Lets the same accounts connect from other PCs.</param>
     public static WebApplication Build(DataFolder data, string pipeName, IEnumerable<SecurityIdentifier> allowed,
         DeployFunction? deploy = null, HttpMessageHandler? web = null,
-        ReachableFunction? isReachable = null, TimeProvider? time = null)
+        ReachableFunction? isReachable = null, TimeProvider? time = null, bool allowRemote = false)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
         builder.Host.UseWindowsService(options => options.ServiceName = ServiceSetup.ServiceName);
@@ -31,7 +33,7 @@ public static class ServerHost
         builder.WebHost.UseNamedPipes(options =>
         {
             options.CurrentUserOnly = false;
-            options.PipeSecurity = CreateSecurity(allowed);
+            options.PipeSecurity = CreateSecurity(allowed, allowRemote);
         });
         builder.WebHost.ConfigureKestrel(options =>
         {
@@ -58,6 +60,7 @@ public static class ServerHost
 
         var app = builder.Build();
         app.Use(ReportErrorsAsync);
+        app.Use(CheckCallerAsync);
         Map(app, data, store, catalog, downloader);
         return app;
     }
@@ -235,16 +238,37 @@ public static class ServerHost
         }
     }
 
-    /// <summary>The Windows account at the other end of the pipe.</summary>
-    private static string GetUser(HttpContext context) =>
-        PipeClient.GetUserName(context.Features.GetRequiredFeature<IConnectionNamedPipeFeature>().NamedPipe);
+    private static async Task CheckCallerAsync(HttpContext context, RequestDelegate next)
+    {
+        if (!GetCaller(context).IsWeakSignIn)
+        {
+            await next(context);
+            return;
+        }
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        await context.Response.WriteAsync("The server only accepts Kerberos sign-ins, but Windows used NTLM. "
+            + "Connect using the server's name instead of its IP address, from an account in the same domain.");
+    }
 
-    internal static PipeSecurity CreateSecurity(IEnumerable<SecurityIdentifier> allowed)
+    private static string GetUser(HttpContext context) => GetCaller(context).Name;
+
+    /// <summary>Who is at the other end of the pipe, which can't change while it's connected.</summary>
+    private static Caller GetCaller(HttpContext context)
+    {
+        var items = context.Features.GetRequiredFeature<IConnectionItemsFeature>().Items;
+        if (items.TryGetValue(typeof(Caller), out var known) && known is Caller caller) return caller;
+        caller = PipeClient.Identify(context.Features.GetRequiredFeature<IConnectionNamedPipeFeature>().NamedPipe);
+        items[typeof(Caller)] = caller;
+        return caller;
+    }
+
+    internal static PipeSecurity CreateSecurity(IEnumerable<SecurityIdentifier> allowed, bool allowRemote)
     {
         var security = new PipeSecurity();
-        // Pipes can normally be opened from other PCs too. That needs more protection than this, so block it.
-        security.AddAccessRule(new(new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
-            PipeAccessRights.FullControl, AccessControlType.Deny));
+        // Windows lets other PCs open pipes unless told otherwise.
+        if (!allowRemote)
+            security.AddAccessRule(new(new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
+                PipeAccessRights.FullControl, AccessControlType.Deny));
         security.AddAccessRule(new(WindowsIdentity.GetCurrent().User!, PipeAccessRights.FullControl, AccessControlType.Allow));
         foreach (var sid in allowed.Append(new(WellKnownSidType.BuiltinAdministratorsSid, null)))
             security.AddAccessRule(new(sid, PipeAccessRights.ReadWrite, AccessControlType.Allow));

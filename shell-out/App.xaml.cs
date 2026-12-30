@@ -17,6 +17,8 @@ public partial class App : Application
                 MessageBoxButton.OK, MessageBoxImage.Error);
         };
 
-        new MainWindow(new MainViewModel(new ServerClient())).Show();
+        var settings = AppSettings.Read(AppSettings.DefaultPath);
+        new MainWindow(new MainViewModel(new ServerClient(settings.Server)), computer => new ServerClient(computer),
+            AppSettings.DefaultPath).Show();
     }
 }

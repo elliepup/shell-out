@@ -214,6 +214,40 @@ public sealed class MainViewModel(ServerClient server) : Observable
         var count => $"_Deploy to {count} PCs"
     };
 
+    public string ServerLabel => server.Computer == "" ? "Server: this PC" : $"Server: {server.Computer}";
+
+    /// <summary>What to do if there's no connection.</summary>
+    public string ConnectionHint => "This window connects by itself once the server is ready." + (server.Computer == ""
+        ? " To set the server up, run ShellOut.Server.exe install as an administrator. If it's on another PC, choose Server at the top."
+        : " To use a different server, choose Server at the top.");
+
+    /// <summary>Switches to another server and forgets everything about the old one.</summary>
+    public async Task UseServerAsync(ServerClient client)
+    {
+        await _refreshing.WaitAsync();
+        try
+        {
+            server.Dispose();
+            server = client;
+            _runId = null;
+            _packagesRevision = _historyRevision = _schedulesRevision = 0;
+            Packages.Clear();
+            Targets.Clear();
+            History.Clear();
+            Schedules.Clear();
+            Summary = "";
+            IsRunning = false;
+            Notify(nameof(ServerLabel));
+            Notify(nameof(ConnectionHint));
+            Notify(nameof(SchedulesLabel));
+        }
+        finally
+        {
+            _refreshing.Release();
+        }
+        await RefreshAsync();
+    }
+
     /// <summary>Keeps the window up to date until cancelled.</summary>
     public async Task WatchAsync(CancellationToken cancel)
     {
