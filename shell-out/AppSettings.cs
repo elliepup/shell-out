@@ -4,9 +4,12 @@ using ShellOut.Core;
 
 namespace shell_out;
 
+/// <summary>The app's colors. System matches Windows.</summary>
+public enum Appearance { System, Light, Dark }
+
 /// <summary>Choices saved for the current user.</summary>
 /// <param name="Server">The PC the server is on, or blank for this one.</param>
-public sealed record AppSettings(string Server = "")
+public sealed record AppSettings(string Server = "", Appearance Appearance = Appearance.System)
 {
     public static string DefaultPath => Path.Combine(DataFolder.ForCurrentUser.Root, "app.json");
 

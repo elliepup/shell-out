@@ -19,6 +19,7 @@
     <Window.Resources>
         <!-- Pages, listed down the side. Set Tag to an icon. -->
         <Style TargetType="TabItem">
+            <Setter Property="DockPanel.Dock" Value="Top" />
             <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource InnerFocusRing}" />
             <Setter Property="Template">
@@ -57,6 +58,27 @@
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="TextAlignment" Value="Center" />
             <Setter Property="IsHitTestVisible" Value="False" />
+        </Style>
+
+        <Style x:Key="SettingRow" TargetType="DockPanel">
+            <Setter Property="MinHeight" Value="72" />
+            <Setter Property="Margin" Value="20,0" />
+        </Style>
+        <Style x:Key="SettingLine" TargetType="Border">
+            <Setter Property="Height" Value="1" />
+            <Setter Property="Background" Value="{DynamicResource Line}" />
+        </Style>
+        <Style x:Key="SettingText" TargetType="StackPanel">
+            <Setter Property="Margin" Value="0,12,24,12" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="SettingList" BasedOn="{StaticResource {x:Type ComboBox}}" TargetType="ComboBox">
+            <Setter Property="Width" Value="180" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="DockPanel.Dock" Value="Right" />
+            <Setter Property="DisplayMemberPath" Value="Text" />
+            <Setter Property="SelectedValuePath" Value="Value" />
+            <EventSetter Event="SelectionChanged" Handler="OnOptionChosen" />
         </Style>
 
         <Style x:Key="TableHeader" TargetType="Border">
@@ -254,8 +276,9 @@
                             <ColumnDefinition Width="216" />
                             <ColumnDefinition />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Margin="12,60,13,0" VerticalAlignment="Top" IsItemsHost="True"
-                                    KeyboardNavigation.DirectionalNavigation="Cycle" KeyboardNavigation.TabNavigation="Once" />
+                        <!-- Stops above the server button. -->
+                        <DockPanel Margin="12,60,13,68" IsItemsHost="True" LastChildFill="False"
+                                   KeyboardNavigation.DirectionalNavigation="Cycle" KeyboardNavigation.TabNavigation="Once" />
                         <ContentPresenter x:Name="PART_SelectedContentHost" Grid.Column="1" Margin="32,40,32,28" ContentSource="SelectedContent" />
                     </Grid>
                 </ControlTemplate>
@@ -533,6 +556,80 @@
                             </TextBlock>
                         </Grid>
                     </Border>
+                </DockPanel>
+            </TabItem>
+
+            <TabItem Margin="0" DockPanel.Dock="Bottom" Header="Settings" Tag="&#xE713;">
+                <DockPanel>
+                    <TextBlock Margin="0,0,0,20" DockPanel.Dock="Top" Style="{StaticResource PageTitle}" Text="Settings" />
+                    <ScrollViewer Margin="0,0,-16,0" Padding="0,0,16,0" Focusable="False">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource Heading}" Text="This PC" />
+                            <TextBlock Margin="0,2,0,10" Style="{StaticResource Hint}" Text="Only for you." />
+                            <Border Style="{StaticResource Card}">
+                                <StackPanel>
+                                <DockPanel Style="{StaticResource SettingRow}">
+                                    <Border VerticalAlignment="Center" DockPanel.Dock="Right" Style="{StaticResource Segments}">
+                                        <StackPanel x:Name="AppearanceChoices" Orientation="Horizontal">
+                                            <RadioButton Checked="OnAppearanceChosen" Content="Match Windows" GroupName="Appearance"
+                                                         Style="{StaticResource Segment}" Tag="{x:Static local:Appearance.System}" />
+                                            <RadioButton Checked="OnAppearanceChosen" Content="Light" GroupName="Appearance"
+                                                         Style="{StaticResource Segment}" Tag="{x:Static local:Appearance.Light}" />
+                                            <RadioButton Checked="OnAppearanceChosen" Content="Dark" GroupName="Appearance"
+                                                         Style="{StaticResource Segment}" Tag="{x:Static local:Appearance.Dark}" />
+                                        </StackPanel>
+                                    </Border>
+                                    <StackPanel Style="{StaticResource SettingText}">
+                                        <TextBlock FontWeight="SemiBold" Text="Appearance" />
+                                        <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="Match Windows changes when your Windows setting does." />
+                                    </StackPanel>
+                                </DockPanel>
+                                <Border Style="{StaticResource SettingLine}" />
+                                <DockPanel Style="{StaticResource SettingRow}">
+                                    <Button VerticalAlignment="Center" Click="OnChooseServer" Content="Change…" DockPanel.Dock="Right" />
+                                    <StackPanel Style="{StaticResource SettingText}">
+                                        <TextBlock FontWeight="SemiBold" Text="Server" />
+                                        <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="{Binding ServerDescription}" />
+                                    </StackPanel>
+                                </DockPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <TextBlock Margin="0,28,0,0" Style="{StaticResource Heading}" Text="Everyone" />
+                            <TextBlock Margin="0,2,0,10" Style="{StaticResource Hint}"
+                                       Text="Shared by everyone who uses this server. Each change is listed on the Changes page." />
+                            <Border Style="{StaticResource Card}">
+                                <StackPanel>
+                                <DockPanel Style="{StaticResource SettingRow}">
+                                    <ComboBox x:Name="ParallelList" AutomationProperties.Name="PCs at a time" ItemsSource="{Binding ParallelChoices}"
+                                              SelectedValue="{Binding Options.MaxParallel, Mode=OneWay}" Style="{StaticResource SettingList}" />
+                                    <StackPanel Style="{StaticResource SettingText}">
+                                        <TextBlock FontWeight="SemiBold" Text="PCs at a time" />
+                                        <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="More is faster, but puts more load on the network. Other PCs wait their turn." />
+                                    </StackPanel>
+                                </DockPanel>
+                                <Border Style="{StaticResource SettingLine}" />
+                                <DockPanel Style="{StaticResource SettingRow}">
+                                    <ComboBox x:Name="TimeoutList" AutomationProperties.Name="Installer time limit" ItemsSource="{Binding TimeoutChoices}"
+                                              SelectedValue="{Binding Options.TimeoutMinutes, Mode=OneWay}" Style="{StaticResource SettingList}" />
+                                    <StackPanel Style="{StaticResource SettingText}">
+                                        <TextBlock FontWeight="SemiBold" Text="Installer time limit" />
+                                        <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="How long to wait for an installer to finish. It isn't stopped, but its result will be unknown." />
+                                    </StackPanel>
+                                </DockPanel>
+                                <Border Style="{StaticResource SettingLine}" />
+                                <DockPanel Style="{StaticResource SettingRow}">
+                                    <ComboBox x:Name="UpdateCheckList" AutomationProperties.Name="Check for updates" ItemsSource="{Binding UpdateCheckChoices}"
+                                              SelectedValue="{Binding Options.UpdateCheckHours, Mode=OneWay}" Style="{StaticResource SettingList}" />
+                                    <StackPanel Style="{StaticResource SettingText}">
+                                        <TextBlock FontWeight="SemiBold" Text="Check for updates" />
+                                        <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="Looks for new versions in winget and on web pages. Nothing is downloaded until someone approves it." />
+                                    </StackPanel>
+                                </DockPanel>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
                 </DockPanel>
             </TabItem>
         </TabControl>

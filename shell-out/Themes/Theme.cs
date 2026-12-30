@@ -3,16 +3,30 @@ using Microsoft.Win32;
 
 namespace shell_out;
 
-/// <summary>Picks the colors that match Windows: light, dark, or high contrast.</summary>
+/// <summary>Picks the app's colors: light, dark, or high contrast.</summary>
 public static class Theme
 {
     private static ResourceDictionary? _colors;
+    private static Appearance _appearance;
 
-    /// <summary>Matches Windows now and whenever its settings change.</summary>
-    public static void Follow(Application app)
+    /// <summary>Applies a choice now, and keeps up with changes to Windows settings.</summary>
+    public static void Follow(Application app, Appearance appearance)
     {
-        Use(app, NameFromWindows());
-        SystemEvents.UserPreferenceChanged += (_, _) => app.Dispatcher.BeginInvoke(() => Use(app, NameFromWindows()));
+        Choose(app, appearance);
+        SystemEvents.UserPreferenceChanged += (_, _) => app.Dispatcher.BeginInvoke(() => Use(app, GetName()));
+    }
+
+    public static void Choose(Application app, Appearance appearance)
+    {
+        _appearance = appearance;
+        // Covers what our own styles don't, such as the calendar and tooltips.
+        app.ThemeMode = appearance switch
+        {
+            Appearance.Light => ThemeMode.Light,
+            Appearance.Dark => ThemeMode.Dark,
+            _ => ThemeMode.System
+        };
+        Use(app, GetName());
     }
 
     /// <param name="name">Light, Dark, or HighContrast.</param>
@@ -28,8 +42,10 @@ public static class Theme
         _colors = colors;
     }
 
-    private static string NameFromWindows() =>
+    /// <summary>High contrast wins, because people who turn it on need it.</summary>
+    private static string GetName() =>
         SystemParameters.HighContrast ? "HighContrast"
+        : _appearance != Appearance.System ? _appearance.ToString()
         : Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
             "AppsUseLightTheme", 1) is 0 ? "Dark" : "Light";
 }

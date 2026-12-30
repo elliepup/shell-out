@@ -115,7 +115,51 @@ public sealed class BatchDeployerTests : IDisposable
         }, Enumerable.Range(1, 30).Select(i => $"PC-{i}").ToArray());
 
         Assert.Equal(30, results.Count);
-        Assert.InRange(peak, 2, BatchDeployer.MaxParallel);
+        Assert.InRange(peak, 2, new ServerOptions().MaxParallel);
+    }
+
+    [Fact]
+    public async Task ChangesTheLimitDuringADeployment()
+    {
+        _store.SaveOptions(new(MaxParallel: 4, TimeoutMinutes: 45));
+        var running = 0;
+        var timeouts = new ConcurrentBag<TimeSpan>();
+        using var finishOne = new SemaphoreSlim(0);
+        var deployer = new BatchDeployer(_store, async (request, _, _) =>
+        {
+            timeouts.Add(request.Timeout);
+            Interlocked.Increment(ref running);
+            await finishOne.WaitAsync();
+            Interlocked.Decrement(ref running);
+            return new DeployResult(DeploymentStatus.Succeeded, "");
+        });
+        var results = new ResultCollector();
+        var work = deployer.RunAsync(SevenZip, Enumerable.Range(1, 20).Select(i => $"PC-{i}"), results);
+        await SettleAt(4);
+
+        // Ones already running keep going, and nothing takes their place until there are few enough.
+        deployer.Options = new(MaxParallel: 2);
+        finishOne.Release(2);
+        await SettleAt(2);
+        finishOne.Release(1);
+        await SettleAt(2);
+
+        deployer.Options = new(MaxParallel: 1);
+        deployer.Options = new(MaxParallel: 6);
+        await SettleAt(6);
+        Assert.Equal(45, timeouts.Max().TotalMinutes);
+        Assert.Equal(30, timeouts.Min().TotalMinutes);
+
+        finishOne.Release(20);
+        await work;
+        Assert.Equal(20, results.Results.Count);
+
+        async Task SettleAt(int expected)
+        {
+            for (var i = 0; i < 200 && Volatile.Read(ref running) != expected; i++) await Task.Delay(10);
+            await Task.Delay(100); // Long enough for one too many to start.
+            Assert.Equal(expected, Volatile.Read(ref running));
+        }
     }
 
     [Fact]
@@ -125,16 +169,16 @@ public sealed class BatchDeployerTests : IDisposable
         var started = 0;
         var results = await Run(async (_, _, token) =>
         {
-            if (Interlocked.Increment(ref started) == BatchDeployer.MaxParallel) cancel.Cancel();
+            if (Interlocked.Increment(ref started) == new ServerOptions().MaxParallel) cancel.Cancel();
             await Task.Delay(Timeout.Infinite, token);
             return new DeployResult(DeploymentStatus.Succeeded, "");
         }, cancel.Token, Enumerable.Range(1, 20).Select(i => $"PC-{i}").ToArray());
 
         Assert.Equal(20, results.Count);
         Assert.All(results.Values, r => Assert.Equal(DeploymentStatus.Cancelled, r.Status));
-        Assert.Equal(BatchDeployer.MaxParallel, started);
+        Assert.Equal(new ServerOptions().MaxParallel, started);
         // Only PCs we actually started on belong in the history.
-        Assert.Equal(BatchDeployer.MaxParallel, _store.GetHistory().Count);
+        Assert.Equal(new ServerOptions().MaxParallel, _store.GetHistory().Count);
     }
 
     [Fact]

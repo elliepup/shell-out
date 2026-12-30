@@ -303,6 +303,49 @@ public sealed class ServerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SavesAndRecordsOptions()
+    {
+        Assert.Equal(new(), await _client.GetOptionsAsync());
+        var before = await _client.GetStateAsync(null);
+        var options = new ServerOptions(MaxParallel: 1, TimeoutMinutes: 60, UpdateCheckHours: 0);
+        await _client.SaveOptionsAsync(options);
+        await _client.SaveOptionsAsync(options); // Nothing changed, so nothing to record.
+        await Assert.ThrowsAsync<ServerException>(() => _client.SaveOptionsAsync(options with { MaxParallel = 0 }));
+        await Assert.ThrowsAsync<ServerException>(() => _client.SaveOptionsAsync(options with { TimeoutMinutes = 1 }));
+        await Assert.ThrowsAsync<ServerException>(() => _client.SaveOptionsAsync(options with { UpdateCheckHours = -1 }));
+
+        Assert.NotEqual(before.PackagesRevision, (await _client.GetStateAsync(null)).PackagesRevision);
+        var change = Assert.Single(await _client.GetChangesAsync());
+        Assert.Equal("PCs at a time: 8 \u2192 1; Installer time limit: 30 minutes \u2192 60 minutes; Hours between update checks: 6 \u2192 0",
+            change.Description);
+
+        // Used right away.
+        int running = 0, peak = 0;
+        _deploy = async (request, _, _) =>
+        {
+            Assert.Equal(60, request.Timeout.TotalMinutes);
+            peak = Math.Max(peak, Interlocked.Increment(ref running));
+            await Task.Delay(20);
+            Interlocked.Decrement(ref running);
+            return new(DeploymentStatus.Succeeded, "ok");
+        };
+        var run = await _client.StartRunAsync(new((await AddPackageAsync()).Id, ["PC-1", "PC-2", "PC-3"], false));
+        run = await WaitAsync(run.Id, r => r.IsFinished);
+        Assert.All(run.Targets, t => Assert.Equal(DeploymentStatus.Succeeded, t.Result!.Status));
+        Assert.Equal(1, peak);
+
+        await StopAsync();
+        _web.Requests = 0;
+        await StartAsync();
+        Assert.Equal(options, await _client.GetOptionsAsync());
+        await Task.Delay(300);
+        Assert.Equal(0, _web.Requests); // Updates are only checked when asked.
+        await _client.CheckForUpdatesAsync();
+        for (var i = 0; i < 100 && _web.Requests == 0; i++) await Task.Delay(20);
+        Assert.NotEqual(0, _web.Requests);
+    }
+
+    [Fact]
     public async Task RecordsWhoChangedWhat()
     {
         var package = await AddPackageAsync();
@@ -408,11 +451,15 @@ public sealed class ServerTests : IAsyncLifetime
 
     private sealed class FakeWeb : HttpMessageHandler
     {
+        public int Requests;
         public Dictionary<string, byte[]> Files { get; } = [];
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel) =>
-            Task.FromResult(Files.TryGetValue(request.RequestUri!.AbsoluteUri, out var content)
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
+        {
+            Interlocked.Increment(ref Requests);
+            return Task.FromResult(Files.TryGetValue(request.RequestUri!.AbsoluteUri, out var content)
                 ? new HttpResponseMessage { Content = new ByteArrayContent(content), RequestMessage = request }
                 : new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request });
+        }
     }
 }

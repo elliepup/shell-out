@@ -97,6 +97,9 @@ public sealed class Store
                 account TEXT NOT NULL,
                 subject TEXT NOT NULL,
                 description TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS options (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                value TEXT NOT NULL);
             """);
         // Columns added since the first version.
         AddColumn("packages", "checks", "[]");
@@ -242,6 +245,13 @@ public sealed class Store
         ("$state", schedule.State.ToString()), ("$note", schedule.Note), ("$id", schedule.Id)).Count > 0;
 
     public void DeleteSchedule(long id) => Execute("DELETE FROM schedules WHERE id = $id", ("$id", id));
+
+    public ServerOptions GetOptions() =>
+        Query("SELECT value FROM options", r => JsonSerializer.Deserialize<ServerOptions>(r.GetString(0), Json)).FirstOrDefault() ?? new();
+
+    public void SaveOptions(ServerOptions options) => Execute(
+        "INSERT INTO options (id, value) VALUES (1, $value) ON CONFLICT (id) DO UPDATE SET value = $value",
+        ("$value", JsonSerializer.Serialize(options, Json)));
 
     public void AddChange(string account, string subject, string description) => Execute(
         "INSERT INTO changes (at, account, subject, description) VALUES ($at, $account, $subject, $description)",
