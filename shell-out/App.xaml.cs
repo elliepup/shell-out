@@ -19,7 +19,7 @@ public partial class App : Application
 
         try
         {
-            new MainWindow(new MainViewModel(new Store(Store.DefaultPath))).Show();
+            new MainWindow(new MainViewModel(new Store(Store.DefaultPath), new WingetCatalog(WingetCatalog.DefaultPath))).Show();
         }
         catch (Exception ex)
         {

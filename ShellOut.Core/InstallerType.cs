@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Text;
 
 namespace ShellOut.Core;
@@ -21,6 +23,23 @@ public sealed record InstallerType(string Name, string? SilentOptions)
     public static bool IsMsi(string path) => path.EndsWith(".msi", StringComparison.OrdinalIgnoreCase);
 
     public static bool IsSupported(string path) => IsMsi(path) || path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+
+    /// <returns>The version in the file's details, or null if it has none or can't be read.</returns>
+    public static string? ReadVersion(string path)
+    {
+        try
+        {
+            if (IsMsi(path)) return MsiInfo.Read(path).ProductVersion;
+            var info = FileVersionInfo.GetVersionInfo(path);
+            // Some files use commas, such as "3, 0, 24, 0".
+            return new[] { info.ProductVersion, info.FileVersion }
+                .Select(v => v?.Replace(" ", "").Replace(',', '.')).FirstOrDefault(VersionNumber.IsValid);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            return null;
+        }
+    }
 
     /// <returns>Null if the file isn't an EXE, can't be read, or wasn't recognized.</returns>
     public static InstallerType? Detect(string path)

@@ -22,6 +22,10 @@ public partial class MainWindow : Window
         };
     }
 
+    private async void OnLoaded(object sender, RoutedEventArgs e) => await _model.CheckForUpdatesIfDueAsync();
+
+    private async void OnCheckUpdates(object sender, RoutedEventArgs e) => await _model.CheckForUpdatesAsync();
+
     private async void OnDeploy(object sender, RoutedEventArgs e) => await _model.DeployAsync();
 
     private async void OnRetry(object sender, RoutedEventArgs e) => await _model.RetryAsync();
@@ -37,8 +41,9 @@ public partial class MainWindow : Window
 
     private void EditPackage(Package package)
     {
-        var dialog = new PackageWindow(package) { Owner = this };
+        var dialog = new PackageWindow(package, _model.Catalog) { Owner = this };
         if (dialog.ShowDialog() == true) _model.SavePackage(dialog.Package);
+        else _model.ShowUpdates(); // The catalog may have been downloaded to search it.
     }
 
     private void OnRemove(object sender, RoutedEventArgs e)

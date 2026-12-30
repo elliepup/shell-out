@@ -13,8 +13,21 @@
         <ResourceDictionary Source="Styles.xaml" />
     </Window.Resources>
     <StackPanel Margin="24,16,24,24">
-        <Label Content="_Name" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=NameBox}" />
-        <TextBox x:Name="NameBox" />
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2*" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <Label Content="_Name" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=NameBox}" />
+                <TextBox x:Name="NameBox" />
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+                <Label Content="_Version" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=VersionBox}" />
+                <TextBox x:Name="VersionBox" />
+            </StackPanel>
+        </Grid>
 
         <Label Margin="0,16,0,6" Content="_Installer" Style="{StaticResource FieldLabel}"
                Target="{Binding ElementName=InstallerBox}" />
@@ -48,9 +61,21 @@
             </StackPanel>
         </Grid>
 
+        <Label Margin="0,16,0,6" Content="_Winget ID, to check for updates (optional)" Style="{StaticResource FieldLabel}"
+               Target="{Binding ElementName=WingetBox}" />
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="WingetBox" />
+            <Button Grid.Column="1" Margin="8,0,0,0" Click="OnFindWinget" Content="_Find…"
+                    Style="{StaticResource PressableButton}" />
+        </Grid>
+
         <Label Margin="0,16,0,6" Content="_Checks (optional)" Style="{StaticResource FieldLabel}"
                Target="{Binding ElementName=CheckList}" />
-        <ListBox x:Name="CheckList" Height="112" MouseDoubleClick="OnEditCheck"
+        <ListBox x:Name="CheckList" Height="92" MouseDoubleClick="OnEditCheck"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.ItemTemplate>
                 <DataTemplate>
