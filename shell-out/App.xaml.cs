@@ -9,7 +9,7 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
-        // Show unexpected errors instead of vanishing, and stay open so running deployments can finish.
+        // Show unexpected errors instead of vanishing.
         DispatcherUnhandledException += (_, error) =>
         {
             error.Handled = true;
@@ -17,15 +17,6 @@ public partial class App : Application
                 MessageBoxButton.OK, MessageBoxImage.Error);
         };
 
-        try
-        {
-            new MainWindow(new MainViewModel(new Store(Store.DefaultPath), new WingetCatalog(WingetCatalog.DefaultPath))).Show();
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show($"Couldn't open {Store.DefaultPath}: {ex.Message}", "Shell Out",
-                MessageBoxButton.OK, MessageBoxImage.Error);
-            Shutdown(1);
-        }
+        new MainWindow(new MainViewModel(new ServerClient())).Show();
     }
 }

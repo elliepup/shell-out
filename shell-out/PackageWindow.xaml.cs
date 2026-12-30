@@ -9,52 +9,53 @@ using ShellOut.Core;
 
 namespace shell_out;
 
-/// <summary>Adds or edits a package. <see cref="Package"/> holds the result if the dialog returns true.</summary>
+/// <summary>Adds or edits a package. <see cref="Package"/> holds the saved package if the dialog returns true.</summary>
 public partial class PackageWindow : Window
 {
     private ObservableCollection<Check> _checks;
 
-    private readonly WingetCatalog _catalog;
-    private readonly InstallerDownloader _downloader;
-    private readonly string _downloadFolder;
+    private readonly ServerClient _server;
+    private readonly CancellationTokenSource _cancel = new();
     private WebRule? _web;
     private string _webVersion = "";
+    /// <summary>An installer the server already has, so it doesn't need to be uploaded.</summary>
+    private string _serverPath;
+    private (string Local, string Server)? _uploaded;
 
-    /// <param name="downloadFolder">Where to keep installers downloaded from winget.</param>
-    public PackageWindow(Package package, WingetCatalog catalog, InstallerDownloader downloader, string downloadFolder)
+    /// <param name="newInstaller">An installer on this PC to start with.</param>
+    public PackageWindow(Package package, ServerClient server, string? newInstaller = null)
     {
         InitializeComponent();
-        (_catalog, _downloader, _downloadFolder) = (catalog, downloader, downloadFolder);
+        _server = server;
+        _serverPath = package.InstallerPath;
         Package = package;
         Title = package.Id == 0 ? "Add package" : "Edit package";
-        (NameBox.Text, OptionsBox.Text, InstallerBox.Text) = (package.Name, package.Arguments, package.InstallerPath);
+        (NameBox.Text, OptionsBox.Text, InstallerBox.Text) = (package.Name, package.Arguments, newInstaller ?? package.InstallerPath);
         ShowOptionsHint();
         CodesBox.Text = string.Join(", ", package.SuccessCodes);
         (VersionBox.Text, WingetBox.Text) = (package.Version, package.WingetId);
         UseWebPage(package.Web, package.WebVersion);
-        if (package.Id == 0 && package.InstallerPath != "") SuggestDetails(package.InstallerPath);
-        // Packages saved before versions were recorded.
-        else if (package.Version == "") VersionBox.Text = InstallerType.ReadVersion(package.InstallerPath) ?? "";
         CheckList.ItemsSource = _checks = [.. package.Checks];
         CheckList.SelectedIndex = 0;
         NameBox.SelectAll();
+        if (newInstaller is not null) Loaded += async (_, _) => await SuggestDetailsAsync(newInstaller);
     }
 
     public Package Package { get; private set; }
 
-    private void OnBrowse(object sender, RoutedEventArgs e)
+    private async void OnBrowse(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFileDialog { Filter = "Installers (*.msi;*.exe)|*.msi;*.exe" };
         if (dialog.ShowDialog(this) != true) return;
         InstallerBox.Text = dialog.FileName;
         if (NameBox.Text.Trim() == "") NameBox.Text = Path.GetFileNameWithoutExtension(dialog.FileName);
-        SuggestDetails(dialog.FileName);
+        await SuggestDetailsAsync(dialog.FileName);
     }
 
     /// <summary>Finds an app, downloads its installer, and fills in everything we know about it.</summary>
     private void OnGetFromWinget(object sender, RoutedEventArgs e)
     {
-        var search = new WingetWindow(_catalog, NameBox.Text.Trim()) { Owner = this };
+        var search = new WingetWindow(_server, NameBox.Text.Trim()) { Owner = this };
         if (search.ShowDialog() != true) return;
 
         TryParseCodes(CodesBox.Text, out var codes);
@@ -69,10 +70,11 @@ public partial class PackageWindow : Window
             SuccessCodes = codes,
             Checks = [.. _checks]
         };
-        var download = new UpdateWindow(draft, _downloader, _downloadFolder) { Owner = this };
+        var download = new UpdateWindow(draft, _server) { Owner = this };
         if (download.ShowDialog() != true) return;
 
         var result = download.Package;
+        _serverPath = result.InstallerPath;
         (NameBox.Text, InstallerBox.Text, OptionsBox.Text) = (result.Name, result.InstallerPath, result.Arguments);
         (VersionBox.Text, WingetBox.Text) = (result.Version, result.WingetId);
         CodesBox.Text = string.Join(", ", result.SuccessCodes);
@@ -83,13 +85,13 @@ public partial class PackageWindow : Window
 
     private void OnFindWinget(object sender, RoutedEventArgs e)
     {
-        var dialog = new WingetWindow(_catalog, NameBox.Text.Trim()) { Owner = this };
+        var dialog = new WingetWindow(_server, NameBox.Text.Trim()) { Owner = this };
         if (dialog.ShowDialog() == true) WingetBox.Text = dialog.Selected!.Id;
     }
 
     private void OnWebPage(object sender, RoutedEventArgs e)
     {
-        var dialog = new WebRuleWindow(_web, _downloader.Web) { Owner = this };
+        var dialog = new WebRuleWindow(_web, _server) { Owner = this };
         if (dialog.ShowDialog() == true) UseWebPage(dialog.Rule, dialog.Version);
     }
 
@@ -107,36 +109,22 @@ public partial class PackageWindow : Window
     }
 
     /// <summary>Fills in what we can learn from a newly chosen installer.</summary>
-    private void SuggestDetails(string path)
+    private async Task SuggestDetailsAsync(string path)
     {
         SuggestOptions(path);
         VersionBox.Text = InstallerType.ReadVersion(path) ?? "";
         if (WingetBox.Text.Trim() != "" || _web is not null || !InstallerType.IsMsi(path)) return;
         try
         {
-            WingetBox.Text = _catalog.FindByMsi(MsiInfo.Read(path))?.Id ?? "";
+            var match = await _server.MatchMsiAsync(MsiInfo.Read(path), _cancel.Token);
+            // Things may have changed while waiting.
+            if (match is not null && WingetBox.Text.Trim() == "" && _web is null && InstallerBox.Text == path)
+                WingetBox.Text = match.Id;
         }
-        catch (Exception ex) when (ex is Win32Exception or CatalogException)
+        catch (Exception ex) when (ex is Win32Exception or ServerException or OperationCanceledException)
         {
             // Only a suggestion, so it can stay blank.
         }
-    }
-
-    /// <summary>Corrects the ID's capitalization, and rejects it if we know it doesn't exist.</summary>
-    private bool TryGetWingetId(out string id)
-    {
-        id = WingetBox.Text.Trim();
-        try
-        {
-            if (id == "" || _catalog.DownloadedAt is null) return true;
-            if (_catalog.Find(id) is not { } match) return false;
-            id = match.Id;
-        }
-        catch (CatalogException)
-        {
-            // Can't tell, so accept it.
-        }
-        return true;
     }
 
     private void OnInstallerChanged(object sender, TextChangedEventArgs e) => ShowOptionsHint();
@@ -195,42 +183,83 @@ public partial class PackageWindow : Window
         CheckList.SelectedIndex = Math.Min(index, _checks.Count - 1);
     }
 
-    private void OnSave(object sender, RoutedEventArgs e)
+    private async void OnSave(object sender, RoutedEventArgs e)
     {
         var name = NameBox.Text.Trim();
         var path = InstallerBox.Text.Trim().Trim('"');
+        var isOnServer = path != "" && path.Equals(_serverPath, StringComparison.OrdinalIgnoreCase);
 
         if (name == "") ShowError("Enter a name.", NameBox);
         else if (!InstallerType.IsSupported(path)) ShowError("Choose an MSI or EXE file.", InstallerBox);
-        else if (!Path.IsPathFullyQualified(path) || !File.Exists(path)) ShowError("Couldn't find that installer.", InstallerBox);
+        else if (!isOnServer && (!Path.IsPathFullyQualified(path) || !File.Exists(path)))
+            ShowError("Couldn't find that installer.", InstallerBox);
         else if (!TryParseCodes(CodesBox.Text, out var codes)) ShowError("Success codes must be numbers, such as 5, 100.", CodesBox);
         else if (VersionBox.Text.Trim() != "" && !VersionNumber.IsValid(VersionBox.Text))
             ShowError("Enter a version number, such as 3.0.21.", VersionBox);
-        else if (!TryGetWingetId(out var wingetId))
-            ShowError("Winget doesn't have an app with that ID. Use Find to look it up.", WingetBox);
         else if (!ConfirmNoOptions(path)) OptionsBox.Focus();
         else
         {
-            Package = Package with
+            await SaveAsync(path, isOnServer, Package with
             {
                 Name = name,
-                InstallerPath = NetworkPath.ToUnc(path),
                 Arguments = OptionsBox.Text.Trim(),
                 Version = VersionBox.Text.Trim(),
-                WingetId = wingetId,
+                WingetId = WingetBox.Text.Trim(),
                 Web = _web,
                 WebVersion = _webVersion,
                 SuccessCodes = codes,
                 Checks = [.. _checks]
-            };
-            DialogResult = true;
+            });
         }
     }
 
-    private void ShowError(string message, TextBox field)
+    private async Task SaveAsync(string path, bool isOnServer, Package package)
+    {
+        Fields.IsEnabled = SaveButton.IsEnabled = false;
+        ErrorText.Text = "";
+        try
+        {
+            var installer = isOnServer ? path : await SendInstallerAsync(path);
+            var saved = await _server.SavePackageAsync(package with { InstallerPath = installer }, _cancel.Token);
+            if (_cancel.IsCancellationRequested) return;
+            Package = saved;
+            DialogResult = true;
+        }
+        catch (ServerException ex)
+        {
+            Fields.IsEnabled = SaveButton.IsEnabled = true;
+            ShowError(ex.Message, null);
+        }
+        catch (OperationCanceledException)
+        {
+            // The window was closed.
+        }
+        finally
+        {
+            Progress.Visibility = Visibility.Hidden;
+        }
+    }
+
+    /// <summary>Copies an installer from this PC to the server. Ones on a network share stay there.</summary>
+    /// <returns>The path the server should use.</returns>
+    private async Task<string> SendInstallerAsync(string path)
+    {
+        path = NetworkPath.ToUnc(path);
+        if (path.StartsWith(@"\\")) return path;
+        // Don't send it again if only the save failed.
+        if (_uploaded is { } uploaded && uploaded.Local == path) return uploaded.Server;
+        (Progress.Value, Progress.Visibility) = (0, Visibility.Visible);
+        var result = await _server.UploadAsync(path, new Progress<double>(value => Progress.Value = value), _cancel.Token);
+        _uploaded = (path, result);
+        return result;
+    }
+
+    private void ShowError(string message, TextBox? field)
     {
         ErrorText.Text = message;
-        field.Focus();
+        field?.Focus();
         UIElementAutomationPeer.CreatePeerForElement(ErrorText)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
+
+    private void OnClosed(object? sender, EventArgs e) => _cancel.Cancel();
 }

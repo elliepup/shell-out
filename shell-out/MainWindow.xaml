@@ -9,7 +9,7 @@
     MinWidth="760"
     MinHeight="560"
     AllowDrop="True"
-    Closing="OnClosing"
+    Closed="OnClosed"
     DragOver="OnDragOver"
     Drop="OnDrop"
     Loaded="OnLoaded"
@@ -73,7 +73,25 @@
         </ResourceDictionary>
     </Window.Resources>
 
-    <TabControl x:Name="Tabs" Margin="16,8,16,16">
+    <Grid>
+    <!-- Covers the window instead of pushing its content around. -->
+    <StackPanel MaxWidth="460" HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel.Style>
+            <Style TargetType="StackPanel">
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+        </StackPanel.Style>
+        <TextBlock AutomationProperties.LiveSetting="Polite" FontSize="18" FontWeight="SemiBold"
+                   Foreground="{DynamicResource TextFillColorPrimaryBrush}" Text="{Binding ConnectionMessage}"
+                   TextAlignment="Center" TextWrapping="Wrap" />
+        <TextBlock Margin="0,12,0,0" FontSize="14" Style="{StaticResource Hint}" TextAlignment="Center"
+                   Text="This window connects by itself once the server is ready. To set the server up, run ShellOut.Server.exe install as an administrator." />
+    </StackPanel>
+    <TabControl x:Name="Tabs" Margin="16,8,16,16" Visibility="{Binding IsConnected, Converter={StaticResource VisibleIfTrue}}">
         <TabItem Header="Deploy">
             <Grid Margin="8,16,8,8">
                 <Grid.ColumnDefinitions>
@@ -149,7 +167,7 @@
                     <Label Content="_Computers" Style="{StaticResource FieldLabel}" FontWeight="SemiBold"
                            Target="{Binding ElementName=ComputersBox}" />
                     <TextBox x:Name="ComputersBox" Grid.Row="1" Height="110" AcceptsReturn="True"
-                             IsReadOnly="{Binding IsRunning}"
+                             IsEnabled="{Binding IsIdle}"
                              Text="{Binding Computers, UpdateSourceTrigger=PropertyChanged}"
                              VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" />
                     <Grid Grid.Row="2" Margin="0,8,0,16">
@@ -193,8 +211,10 @@
                                 <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto">
                                     <ItemsControl Margin="0,0,12,0" Focusable="False" ItemsSource="{Binding Targets}" />
                                 </ScrollViewer>
-                                <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center"
-                                           Text="Each PC's progress will show here.">
+                                <TextBlock MaxWidth="420" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center">
+                                    <Run Text="Each PC's progress will show here. You can close this window while it runs." />
+                                    <LineBreak /><LineBreak />
+                                    <Run Text="{Binding AccountMessage, Mode=OneWay}" />
                                     <TextBlock.Style>
                                         <Style BasedOn="{StaticResource Hint}" TargetType="TextBlock">
                                             <Setter Property="Visibility" Value="Collapsed" />
@@ -238,13 +258,15 @@
                     <ListView.View>
                         <GridView>
                             <GridViewColumn Width="170" DisplayMemberBinding="{Binding Started}" Header="Started" />
-                            <GridViewColumn Width="230" DisplayMemberBinding="{Binding PackageName}" Header="Package" />
-                            <GridViewColumn Width="190" DisplayMemberBinding="{Binding Computer}" Header="Computer" />
-                            <GridViewColumn Width="150" DisplayMemberBinding="{Binding Status}" Header="Result" />
+                            <GridViewColumn Width="210" DisplayMemberBinding="{Binding PackageName}" Header="Package" />
+                            <GridViewColumn Width="150" DisplayMemberBinding="{Binding Computer}" Header="Computer" />
+                            <GridViewColumn Width="140" DisplayMemberBinding="{Binding Status}" Header="Result" />
+                            <GridViewColumn Width="190" DisplayMemberBinding="{Binding StartedBy}" Header="Started by" />
                         </GridView>
                     </ListView.View>
                 </ListView>
             </DockPanel>
         </TabItem>
     </TabControl>
+    </Grid>
 </Window>

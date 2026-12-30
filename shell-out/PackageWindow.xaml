@@ -4,6 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Width="600"
     AllowDrop="False"
+    Closed="OnClosed"
     FocusManager.FocusedElement="{Binding ElementName=NameBox}"
     ResizeMode="NoResize"
     ShowInTaskbar="False"
@@ -13,6 +14,7 @@
         <ResourceDictionary Source="Styles.xaml" />
     </Window.Resources>
     <StackPanel Margin="24,16,24,24">
+        <StackPanel x:Name="Fields">
         <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="2*" />
@@ -43,7 +45,7 @@
                         Style="{StaticResource PressableButton}" />
             </StackPanel>
         </Grid>
-        <TextBlock Style="{StaticResource Hint}" Text="An MSI or EXE on this PC or a network share. Winget can download one and fill in the rest." />
+        <TextBlock Style="{StaticResource Hint}" Text="Files on this PC are copied to the server. Winget can download one and fill in the rest." />
 
         <Grid Margin="0,16,0,0">
             <Grid.ColumnDefinitions>
@@ -101,13 +103,17 @@
             </StackPanel>
         </StackPanel>
 
+        </StackPanel>
+
+        <ProgressBar x:Name="Progress" Height="4" Margin="0,12,0,0" AutomationProperties.Name="Copying the installer to the server"
+                     Maximum="1" Visibility="Hidden" />
         <!-- Keeps its height when empty, so the buttons don't move under the pointer. -->
-        <TextBlock x:Name="ErrorText" MinHeight="20" Margin="0,16,0,0" AutomationProperties.LiveSetting="Assertive"
+        <TextBlock x:Name="ErrorText" MinHeight="36" Margin="0,8,0,0" AutomationProperties.LiveSetting="Assertive"
                    Foreground="{DynamicResource SystemFillColorCriticalBrush}" TextWrapping="Wrap" />
 
         <StackPanel Margin="0,12,0,0" HorizontalAlignment="Right" Orientation="Horizontal">
             <Button Margin="0,0,8,0" Content="Cancel" IsCancel="True" Style="{StaticResource PressableButton}" />
-            <Button Click="OnSave" Content="_Save" IsDefault="True" Style="{StaticResource PrimaryButton}" />
+            <Button x:Name="SaveButton" Click="OnSave" Content="_Save" IsDefault="True" Style="{StaticResource PrimaryButton}" />
         </StackPanel>
     </StackPanel>
 </Window>
