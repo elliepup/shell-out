@@ -37,6 +37,7 @@ public sealed record InstallerType(string Name, string? SilentOptions)
     /// <returns>The version in the file's details, or null if it has none or can't be read.</returns>
     public static string? ReadVersion(string path)
     {
+        if (!File.Exists(path)) return null; // Also covers a blank path.
         try
         {
             if (IsMsi(path)) return MsiInfo.Read(path).ProductVersion;

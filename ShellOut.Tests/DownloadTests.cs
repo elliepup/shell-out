@@ -161,6 +161,17 @@ public sealed class DownloadTests : IDisposable
     public void ExplainsCertificateProblems() => Assert.Contains("certificate", WingetCatalog.Describe(
         new HttpRequestException("See inner exception.", new System.Security.Authentication.AuthenticationException())));
 
+    [Theory]
+    [InlineData("")] // A new package.
+    [InlineData(@"C:\no\such.exe")]
+    [InlineData(@"C:\no\such.msi")]
+    public void HandlesMissingInstallers(string path)
+    {
+        Assert.Null(InstallerType.ReadVersion(path));
+        Assert.Null(InstallerType.Detect(path));
+        Assert.Null(InstallerSignature.GetSigner(path));
+    }
+
     [Fact]
     public void ReadsSignatures()
     {
