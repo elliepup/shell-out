@@ -7,12 +7,11 @@ namespace ShellOut.Server;
 public sealed class Updates(Store store, WingetCatalog catalog, InstallerDownloader downloader, ILogger<Updates> logger)
     : BackgroundService
 {
-    private static readonly TimeSpan CheckInterval = TimeSpan.FromHours(6);
     private readonly ConcurrentDictionary<long, string> _webErrors = [];
     private long _revision = DateTime.UtcNow.Ticks;
     private int _isChecking;
 
-    /// <summary>Changes whenever a package or its update status might have.</summary>
+    /// <summary>Changes whenever a package, its update status, or the server's options might have.</summary>
     public long Revision => Interlocked.Read(ref _revision);
     public bool IsChecking => _isChecking != 0;
     public string? Error { get; private set; }
@@ -37,6 +36,9 @@ public sealed class Updates(Store store, WingetCatalog catalog, InstallerDownloa
         _webErrors.TryRemove(id, out _); // The page's rule may have been fixed.
         Interlocked.Increment(ref _revision);
     }
+
+    /// <summary>Call after saving the server's options, so every app shows them.</summary>
+    public void OptionsChanged() => Interlocked.Increment(ref _revision);
 
     /// <summary>Does nothing if a check is already running.</summary>
     public async Task CheckAsync(CancellationToken cancel)
@@ -84,7 +86,9 @@ public sealed class Updates(Store store, WingetCatalog catalog, InstallerDownloa
         {
             try
             {
-                if (catalog.DownloadedAt is not { } last || DateTime.Now - last >= CheckInterval) await CheckAsync(stopping);
+                var hours = store.GetOptions().UpdateCheckHours;
+                if (hours > 0 && (catalog.DownloadedAt is not { } last || DateTime.Now - last >= TimeSpan.FromHours(hours)))
+                    await CheckAsync(stopping);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

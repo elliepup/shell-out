@@ -178,6 +178,9 @@ public sealed class ScheduleRow(Schedule schedule)
     }.Where(t => t != ""));
 }
 
+/// <summary>A choice in a list, such as "30 minutes".</summary>
+public sealed record Choice(string Text, int Value);
+
 /// <summary>Shows what the server is doing and passes on requests. The server does all the work.</summary>
 public sealed class MainViewModel(ServerClient server) : Observable
 {
@@ -188,6 +191,7 @@ public sealed class MainViewModel(ServerClient server) : Observable
     private long _packagesRevision, _historyRevision, _schedulesRevision;
     private string _computers = "", _summary = "", _updateMessage = "", _connectionMessage = "Connecting…", _accountMessage = "";
     private double _progress;
+    private ServerOptions _options = new();
     private DateTime _today = DateTime.Today;
     private bool _isConnected, _hasFailed, _isStarting, _isRunning, _force, _isChecking;
 
@@ -197,6 +201,15 @@ public sealed class MainViewModel(ServerClient server) : Observable
     public ObservableCollection<HistoryRow> History { get; } = [];
     public ObservableCollection<ScheduleRow> Schedules { get; } = [];
     public ObservableCollection<ChangeRow> Changes { get; } = [];
+
+    public Choice[] ParallelChoices { get; } = [.. new[] { 1, 2, 4, 8, 16, 32 }.Select(n => new Choice(n == 1 ? "1 PC" : $"{n} PCs", n))];
+    public Choice[] TimeoutChoices { get; } =
+        [new("15 minutes", 15), new("30 minutes", 30), new("1 hour", 60), new("2 hours", 120), new("4 hours", 240)];
+    public Choice[] UpdateCheckChoices { get; } =
+        [new("Every hour", 1), new("Every 6 hours", 6), new("Every 12 hours", 12), new("Once a day", 24), new("Only when asked", 0)];
+
+    /// <summary>How the server works, shared by everyone who uses it.</summary>
+    public ServerOptions Options { get => _options; private set => Set(ref _options, value); }
 
     public bool IsConnected
     {
@@ -269,6 +282,7 @@ public sealed class MainViewModel(ServerClient server) : Observable
     /// <summary>Without the domain, so it fits.</summary>
     public string ServerName => server.Computer == "" ? "This PC" : server.Computer.Split('.')[0];
     public string ServerDetail => $"Server: {(server.Computer == "" ? "this PC" : server.Computer)}. Click to change it.";
+    public string ServerDescription => server.Computer == "" ? "Using the server on this PC." : $"Using {server.Computer}.";
     public string ServerStatus => IsConnected ? "Connected" : HasFailed ? "Not connected" : "Connecting…";
 
     /// <summary>What to do if there's no connection.</summary>
@@ -295,6 +309,7 @@ public sealed class MainViewModel(ServerClient server) : Observable
             IsRunning = false;
             Notify(nameof(ServerName));
             Notify(nameof(ServerDetail));
+            Notify(nameof(ServerDescription));
             Notify(nameof(ConnectionHint));
         }
         finally
@@ -330,6 +345,7 @@ public sealed class MainViewModel(ServerClient server) : Observable
             }
             if (state.PackagesRevision != _packagesRevision)
             {
+                Options = await server.GetOptionsAsync();
                 ShowPackages(await server.GetPackagesAsync(), SelectedPackage?.Id);
                 _packagesRevision = state.PackagesRevision;
             }
@@ -385,6 +401,20 @@ public sealed class MainViewModel(ServerClient server) : Observable
     public async Task RemoveScheduleAsync(Schedule schedule)
     {
         await server.RemoveScheduleAsync(schedule.Id);
+        await RefreshAsync();
+    }
+
+    public async Task SaveOptionsAsync(ServerOptions options)
+    {
+        try
+        {
+            await server.SaveOptionsAsync(options);
+        }
+        catch (ServerException)
+        {
+            Notify(nameof(Options)); // Puts the list back to what the server is using.
+            throw;
+        }
         await RefreshAsync();
     }
 

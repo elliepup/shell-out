@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Automation.Peers;
+using System.Windows.Controls;
 using ShellOut.Core;
 
 namespace shell_out;
@@ -12,12 +13,16 @@ public partial class MainWindow : AppWindow
 
     private readonly Func<string, ServerClient> _createClient;
     private readonly string _settingsPath;
+    private AppSettings _settings;
 
     public MainWindow(MainViewModel model, Func<string, ServerClient> createClient, string settingsPath)
     {
         InitializeComponent();
         (_createClient, _settingsPath) = (createClient, settingsPath);
         DataContext = _model = model;
+        _settings = AppSettings.Read(settingsPath);
+        foreach (var choice in AppearanceChoices.Children.OfType<RadioButton>())
+            choice.IsChecked = (Appearance)choice.Tag == _settings.Appearance;
         _model.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(MainViewModel.Summary))
@@ -36,14 +41,38 @@ public partial class MainWindow : AppWindow
         var dialog = new ServerWindow(_model.Server.Computer, _createClient) { Owner = this };
         if (dialog.ShowDialog() != true) return;
         await _model.UseServerAsync(dialog.Client!);
+        SaveSettings(_settings with { Server = dialog.Client!.Computer });
+    }
+
+    private void OnAppearanceChosen(object sender, RoutedEventArgs e)
+    {
+        var appearance = (Appearance)((RadioButton)sender).Tag;
+        if (appearance == _settings.Appearance) return; // Showing the current choice.
+        Theme.Choose(Application.Current, appearance);
+        SaveSettings(_settings with { Appearance = appearance });
+    }
+
+    private void SaveSettings(AppSettings settings)
+    {
+        _settings = settings;
         try
         {
-            new AppSettings(dialog.Client!.Computer).Save(_settingsPath);
+            settings.Save(_settingsPath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            MessageWindow.Tell(this, "Connected, for now", $"The choice couldn't be saved for next time: {ex.Message}");
+            MessageWindow.Tell(this, "That won't be remembered", $"It works for now, but couldn't be saved for next time: {ex.Message}");
         }
+    }
+
+    private async void OnOptionChosen(object sender, SelectionChangedEventArgs e)
+    {
+        var list = (ComboBox)sender;
+        if (list.SelectedValue is not int value) return;
+        var options = list == ParallelList ? _model.Options with { MaxParallel = value }
+            : list == TimeoutList ? _model.Options with { TimeoutMinutes = value }
+            : _model.Options with { UpdateCheckHours = value };
+        if (options != _model.Options) await TryAsync(() => _model.SaveOptionsAsync(options));
     }
 
     private async void OnCheckUpdates(object sender, RoutedEventArgs e) => await TryAsync(_model.CheckForUpdatesAsync);

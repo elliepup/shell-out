@@ -48,7 +48,8 @@ public static class ServerHost
         store.MarkInterrupted();
         var catalog = new WingetCatalog(data.Catalog, web);
         var downloader = new InstallerDownloader(catalog, web);
-        builder.Services.AddSingleton(new Runs(store, new BatchDeployer(store, deploy, data.Logs)));
+        var deployer = new BatchDeployer(store, deploy, data.Logs);
+        builder.Services.AddSingleton(new Runs(store, deployer));
         builder.Services.AddHostedService(services => services.GetRequiredService<Runs>());
         // Added after Runs, so it stops first and doesn't start anything new while deployments are being cancelled.
         builder.Services.AddSingleton(services => new Scheduler(store, services.GetRequiredService<Runs>(),
@@ -61,11 +62,12 @@ public static class ServerHost
         var app = builder.Build();
         app.Use(ReportErrorsAsync);
         app.Use(CheckCallerAsync);
-        Map(app, data, store, catalog, downloader);
+        Map(app, data, store, catalog, downloader, deployer);
         return app;
     }
 
-    private static void Map(WebApplication app, DataFolder data, Store store, WingetCatalog catalog, InstallerDownloader downloader)
+    private static void Map(WebApplication app, DataFolder data, Store store, WingetCatalog catalog, InstallerDownloader downloader,
+        BatchDeployer deployer)
     {
         var api = app.MapGroup("/api");
         var runs = app.Services.GetRequiredService<Runs>();
@@ -73,6 +75,7 @@ public static class ServerHost
         var scheduler = app.Services.GetRequiredService<Scheduler>();
         var stopping = app.Lifetime.ApplicationStopping;
         var account = WindowsIdentity.GetCurrent().Name;
+        var savingOptions = new Lock();
 
         api.MapGet("/state", (long? run) => new ServerState(ServerApi.Version, account, updates.Revision, runs.Revision,
             scheduler.Revision, catalog.DownloadedAt, updates.IsChecking, updates.Error, runs.Get(run)));
@@ -104,6 +107,20 @@ public static class ServerHost
 
         api.MapGet("/history", () => store.GetHistory());
         api.MapGet("/changes", () => store.GetChanges());
+        api.MapGet("/options", () => store.GetOptions());
+        api.MapPost("/options", (ServerOptions options, HttpContext context) =>
+        {
+            if (options.GetProblem() is { } problem) throw new ServerException(problem);
+            lock (savingOptions)
+            {
+                if (options.DescribeChangesFrom(store.GetOptions()) is not { Length: > 0 } change) return Results.NoContent();
+                store.SaveOptions(options);
+                deployer.Options = options;
+                store.AddChange(GetUser(context), "Server settings", change);
+            }
+            updates.OptionsChanged();
+            return Results.NoContent();
+        });
         api.MapGet("/logs", async (string path, CancellationToken cancel) =>
         {
             var full = Path.GetFullPath(path);

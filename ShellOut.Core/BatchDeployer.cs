@@ -13,12 +13,20 @@ public sealed record TargetUpdate(string Computer, DeployProgress? Progress = nu
 /// <param name="logFolder">Where to save install logs.</param>
 public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, string? logFolder = null)
 {
-    /// <summary>Limits the load on the network and on the share holding the installer.</summary>
-    public const int MaxParallel = 8;
-
     private readonly DeployFunction _deploy = deploy ?? Deployer.DeployAsync;
-    // Shared by every batch, so several at once don't add up to more.
-    private readonly SemaphoreSlim _slots = new(MaxParallel);
+    private readonly Slots _slots = new(store.GetOptions().MaxParallel);
+    private volatile ServerOptions _options = store.GetOptions();
+
+    /// <summary>Applies to PCs that haven't started yet, including ones in deployments that have.</summary>
+    public ServerOptions Options
+    {
+        get => _options;
+        set
+        {
+            _options = value;
+            _slots.Resize(value.MaxParallel);
+        }
+    }
 
     /// <summary>Splits on spaces, commas, semicolons, and new lines, and removes duplicates.</summary>
     public static string[] ParseComputers(string text) => text
@@ -85,6 +93,7 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, st
                 SuccessCodes = package.SuccessCodes,
                 Checks = package.Checks,
                 Force = force,
+                Timeout = TimeSpan.FromMinutes(_options.TimeoutMinutes),
                 LogFolder = logFolder ?? DataFolder.ForCurrentUser.Logs
             };
             return await _deploy(request, new Relay(computer, updates), cancel);
@@ -102,6 +111,39 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, st
         {
             // An unexpected problem on one PC shouldn't stop the others.
             return new(DeploymentStatus.Failed, ex.Message);
+        }
+    }
+
+    /// <summary>Limits how many PCs run at once. Shared by every batch, so several at once don't add up to more.</summary>
+    private sealed class Slots(int size)
+    {
+        private readonly Lock _lock = new();
+        private readonly SemaphoreSlim _free = new(size);
+        private int _size = size;
+        /// <summary>Slots to take away once they're no longer in use.</summary>
+        private int _excess;
+
+        public Task WaitAsync(CancellationToken cancel) => _free.WaitAsync(cancel);
+
+        public void Release()
+        {
+            lock (_lock) Free();
+        }
+
+        public void Resize(int size)
+        {
+            lock (_lock)
+            {
+                for (; _size < size; _size++) Free();
+                for (; _size > size; _size--)
+                    if (!_free.Wait(0)) _excess++;
+            }
+        }
+
+        private void Free()
+        {
+            if (_excess > 0) _excess--;
+            else _free.Release();
         }
     }
 

@@ -67,6 +67,12 @@ public sealed class ServerClient(string computer = "", string pipeName = ServerA
     public Task<Change[]> GetChangesAsync(CancellationToken cancel = default) =>
         SendAsync<Change[]>(HttpMethod.Get, "changes", null, cancel);
 
+    public Task<ServerOptions> GetOptionsAsync(CancellationToken cancel = default) =>
+        SendAsync<ServerOptions>(HttpMethod.Get, "options", null, cancel);
+
+    public Task SaveOptionsAsync(ServerOptions options) =>
+        SendAsync<JsonElement?>(HttpMethod.Post, "options", options, default);
+
     public Task<string> GetLogAsync(string path) =>
         SendAsync<string>(HttpMethod.Get, $"logs?path={Uri.EscapeDataString(path)}", null, default);
 
