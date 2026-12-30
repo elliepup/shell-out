@@ -7,14 +7,15 @@ using System.Text.RegularExpressions;
 namespace ShellOut.Core;
 
 /// <summary>
-/// Installs an MSI on another PC: copies it over the ADMIN$ share, runs it as SYSTEM
-/// through a temporary service, then collects the exit code and log.
+/// Installs an MSI on another PC. A temporary service, copied over the ADMIN$ share, checks whether
+/// the PC needs the package, runs the installer as SYSTEM, and reports the exit code and log.
 /// </summary>
 public static partial class Deployer
 {
     private const int Megabyte = 1024 * 1024;
     private const string RunnerName = "ShellOut.Runner.exe";
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan CheckTimeout = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(1);
 
     /// <exception cref="DeployException">The installer didn't report a result.</exception>
@@ -29,6 +30,7 @@ public static partial class Deployer
     {
         var computer = request.Computer.Trim();
         Validate(request, computer);
+        var msi = ReadMsi(request.MsiPath);
 
         var jobName = $"ShellOut-{Guid.NewGuid():N}";
         // ADMIN$ is the Windows folder, where only administrators can write.
@@ -42,29 +44,43 @@ public static partial class Deployer
             progress?.Report(new(DeployStage.Connect));
             await CheckReachableAsync(computer, cancel);
             Attempt(() => RemoteService.CheckAccess(computer), $"Couldn't manage services on {computer}");
-            CheckFreeSpace(computer, request.MsiPath);
             Attempt(() => Directory.CreateDirectory(folder), $"Couldn't open the ADMIN$ share on {computer}");
             folderCreated = true;
 
-            progress?.Report(new(DeployStage.Copy, 0));
-            await CopyFilesAsync(request, folder, progress, cancel);
-
-            cancel.ThrowIfCancellationRequested();
-            progress?.Report(new(DeployStage.Install));
+            // Check first, so large installers aren't copied to PCs that don't need them.
+            progress?.Report(new(DeployStage.Check));
+            await CopyRunnerAsync(request, msi, jobName, folder, cancel);
             Attempt(() =>
             {
                 RemoteService.Create(computer, jobName, $@"""%SystemRoot%\{jobName}\{RunnerName}""");
-                RemoteService.Start(computer, jobName);
-            }, $"Couldn't start the installer on {computer}");
-            installerStarted = true;
+                RemoteService.Start(computer, jobName, "check");
+            }, $"Couldn't start the deployment service on {computer}");
+            var checks = await WaitForChecksAsync(computer, jobName, folder, cancel);
 
-            var exitCode = await WaitForExitCodeAsync(request, computer, jobName, folder, cancel);
+            var result = DeployResult.FromChecks(checks.InstalledVersion, msi.ProductVersion, request.Force, checks.FailedChecks);
+            if (result is null)
+            {
+                progress?.Report(new(DeployStage.Copy, 0));
+                CheckFreeSpace(computer, request.MsiPath);
+                await CopyMsiAsync(request.MsiPath, folder, progress, cancel);
+
+                cancel.ThrowIfCancellationRequested();
+                progress?.Report(new(DeployStage.Install));
+                Attempt(() => RemoteService.Start(computer, jobName, "install"), $"Couldn't start the installer on {computer}");
+                installerStarted = true;
+                var output = await WaitForInstallAsync(request, computer, jobName, folder, cancel);
+                result = DeployResult.FromInstaller(output.ExitCode, output.FailedChecks,
+                    TrySaveLog(computer, request.MsiPath, folder));
+            }
             finished = true;
 
             progress?.Report(new(DeployStage.CleanUp));
-            var log = TrySaveLog(computer, request.MsiPath, folder);
             var warning = await CleanUpAsync(computer, jobName, folder);
-            return new DeployResult(exitCode, log, warning);
+            return warning is null ? result : result with { Message = $"{result.Message} {warning}" };
+        }
+        catch (TimeoutException ex)
+        {
+            throw new DeployException($"{ex.Message} Nothing was installed.", ex);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -83,6 +99,18 @@ public static partial class Deployer
         }
     }
 
+    private static MsiInfo ReadMsi(string path)
+    {
+        try
+        {
+            return MsiInfo.Read(path);
+        }
+        catch (Win32Exception ex)
+        {
+            throw new DeployException($"Couldn't read {Path.GetFileName(path)}: {ex.Message}", ex);
+        }
+    }
+
     private static void Validate(DeployRequest request, string computer)
     {
         if (!ComputerNamePattern().IsMatch(computer))
@@ -93,6 +121,8 @@ public static partial class Deployer
             throw new DeployException($"Couldn't find the installer: {request.MsiPath}");
         if (request.ExtraArguments.AsSpan().ContainsAny('\r', '\n'))
             throw new DeployException("Installer options must be on one line.");
+        if (request.Checks.Select(c => c.GetProblem()).FirstOrDefault(p => p is not null) is { } problem)
+            throw new DeployException($"One of the package's checks isn't valid. {problem}");
     }
 
     private static async Task CheckReachableAsync(string computer, CancellationToken cancel)
@@ -130,21 +160,35 @@ public static partial class Deployer
     /// <summary>Allows for our copy, the copy Windows Installer keeps, the installed files, and some headroom.</summary>
     internal static long EstimateSpaceNeeded(long msiSize) => msiSize * 4 + 100 * Megabyte;
 
-    private static async Task CopyFilesAsync(DeployRequest request, string folder,
-        IProgress<DeployProgress>? progress, CancellationToken cancel)
+    private static async Task CopyRunnerAsync(DeployRequest request, MsiInfo msi, string jobName, string folder,
+        CancellationToken cancel)
     {
         await using (var runner = typeof(Deployer).Assembly.GetManifestResourceStream(RunnerName)!)
         await using (var target = File.Create(Path.Combine(folder, RunnerName)))
             await runner.CopyToAsync(target, cancel);
 
-        var msiName = Path.GetFileName(request.MsiPath);
-        await File.WriteAllLinesAsync(Path.Combine(folder, "job.txt"), [msiName, request.ExtraArguments], cancel);
+        var job = new Job
+        {
+            ServiceName = jobName,
+            MsiName = Path.GetFileName(request.MsiPath),
+            ExtraArguments = request.ExtraArguments,
+            ProductCode = msi.ProductCode,
+            UpgradeCode = msi.UpgradeCode,
+            Force = request.Force,
+            Checks = [.. request.Checks]
+        };
+        await File.WriteAllTextAsync(Path.Combine(folder, "job.json"), JobJson.Write(job), cancel);
         // Created up front because Windows briefly caches "file not found" on network shares.
-        await File.WriteAllTextAsync(Path.Combine(folder, "result.txt"), "", cancel);
+        await File.WriteAllTextAsync(Path.Combine(folder, "check-output.json"), "", cancel);
+        await File.WriteAllTextAsync(Path.Combine(folder, "install-output.json"), "", cancel);
+    }
 
-        await using var source = File.OpenRead(request.MsiPath);
-        await using var destination = File.Create(Path.Combine(folder, msiName));
-        var buffer = new byte[1024 * 1024];
+    private static async Task CopyMsiAsync(string msiPath, string folder, IProgress<DeployProgress>? progress,
+        CancellationToken cancel)
+    {
+        await using var source = File.OpenRead(msiPath);
+        await using var destination = File.Create(Path.Combine(folder, Path.GetFileName(msiPath)));
+        var buffer = new byte[Megabyte];
         long copied = 0;
         int read;
         while ((read = await source.ReadAsync(buffer, cancel)) > 0)
@@ -155,47 +199,74 @@ public static partial class Deployer
         }
     }
 
-    private static async Task<int> WaitForExitCodeAsync(DeployRequest request, string computer,
-        string jobName, string folder, CancellationToken cancel)
+    private static async Task<JobOutput> WaitForChecksAsync(string computer, string jobName, string folder,
+        CancellationToken cancel)
+    {
+        const string blocked = "Security software may have blocked it.";
+        var output = await WaitForOutputAsync(computer, jobName, Path.Combine(folder, "check-output.json"), CheckTimeout, cancel)
+            ?? throw new DeployException($"The deployment service on {computer} stopped without a result. {blocked}");
+        if (output.Error is not null)
+            throw new DeployException($"Couldn't run the checks on {computer}: {output.Error}");
+
+        // The same service runs the installer, so it has to stop before it can start again.
+        for (var i = 0; i < 30; i++)
+        {
+            if (Try(() => { if (!RemoteService.IsStopped(computer, jobName)) throw new IOException(); })) return output;
+            await Task.Delay(500, cancel);
+        }
+        throw new DeployException($"The deployment service on {computer} didn't stop after its checks.");
+    }
+
+    private static async Task<JobOutput> WaitForInstallAsync(DeployRequest request, string computer, string jobName,
+        string folder, CancellationToken cancel)
+    {
+        try
+        {
+            var output = await WaitForOutputAsync(computer, jobName, Path.Combine(folder, "install-output.json"),
+                request.Timeout, cancel)
+                ?? throw new DeployException(
+                    $"The installer on {computer} stopped without reporting a result. The PC may have restarted, " +
+                    $"or security software may have blocked it. Files were left in {folder}.") { MayStillBeRunning = true };
+            return output.Error is null
+                ? output
+                : throw new DeployException($"The installer couldn't run on {computer}: {output.Error}");
+        }
+        catch (OperationCanceledException ex)
+        {
+            throw new DeployException(
+                $"Stopped waiting. The installer may still be running on {computer}. Its files are in {folder}.", ex)
+                { MayStillBeRunning = true };
+        }
+        catch (TimeoutException ex)
+        {
+            throw new DeployException(
+                $"No result after {request.Timeout.TotalMinutes:0} minutes. The installer may still be running " +
+                $"on {computer}. Its files are in {folder}.", ex) { MayStillBeRunning = true };
+        }
+    }
+
+    /// <returns>The runner's output, or null if its service stopped without writing any.</returns>
+    /// <exception cref="TimeoutException">There was no output in time.</exception>
+    private static async Task<JobOutput?> WaitForOutputAsync(string computer, string jobName, string path,
+        TimeSpan timeout, CancellationToken cancel)
     {
         var elapsed = Stopwatch.StartNew();
         while (true)
         {
             try
             {
-                // Check the service before the result, so a result written in between isn't missed.
+                // Check the service before the output, so output written in between isn't missed.
                 var stopped = RemoteService.IsStopped(computer, jobName);
-                var result = ReadShared(Path.Combine(folder, "result.txt"));
-                if (result.EndsWith('\n'))
-                {
-                    result = result.Trim();
-                    if (result.StartsWith("exit ") && int.TryParse(result.AsSpan(5), out var code)) return code;
-                    throw new DeployException($"The installer couldn't run on {computer}: {result}");
-                }
-                if (stopped)
-                    throw new DeployException(
-                        $"The installer on {computer} stopped without reporting a result. The PC may have restarted, " +
-                        $"or security software may have blocked it. Files were left in {folder}.") { MayStillBeRunning = true };
+                var text = ReadShared(path);
+                if (text.EndsWith('\n')) return JobJson.Read<JobOutput>(text);
+                if (stopped) return null;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
             {
                 // Installers can briefly interrupt the network, so keep trying until the timeout.
             }
-
-            if (elapsed.Elapsed > request.Timeout)
-                throw new DeployException(
-                    $"No result after {request.Timeout.TotalMinutes:0} minutes. The installer may still be running " +
-                    $"on {computer}. Its files are in {folder}.") { MayStillBeRunning = true };
-            try
-            {
-                await Task.Delay(PollInterval, cancel);
-            }
-            catch (OperationCanceledException ex)
-            {
-                throw new DeployException(
-                    $"Stopped waiting. The installer may still be running on {computer}. Its files are in {folder}.", ex)
-                    { MayStillBeRunning = true };
-            }
+            if (elapsed.Elapsed > timeout) throw new TimeoutException($"No response from {computer}.");
+            await Task.Delay(PollInterval, cancel);
         }
     }
 

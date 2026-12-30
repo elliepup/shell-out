@@ -29,12 +29,12 @@ internal static class RemoteService
         ThrowIfInvalid(service);
     }
 
-    public static void Start(string computer, string name)
+    public static void Start(string computer, string name, string argument)
     {
         using var manager = OpenManager(computer, ScManagerConnect);
         using var service = OpenServiceW(manager, name, ServiceStart);
         ThrowIfInvalid(service);
-        if (!StartServiceW(service, 0, 0)) throw new Win32Exception();
+        if (!StartServiceW(service, 1, [argument])) throw new Win32Exception();
     }
 
     /// <summary>True if the service has stopped or no longer exists.</summary>
@@ -94,8 +94,8 @@ internal static class RemoteService
     [DllImport("advapi32", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern ServiceHandle OpenServiceW(ServiceHandle manager, string name, uint access);
 
-    [DllImport("advapi32", SetLastError = true)]
-    private static extern bool StartServiceW(ServiceHandle service, uint argCount, nint args);
+    [DllImport("advapi32", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool StartServiceW(ServiceHandle service, uint argCount, string[] args);
 
     [DllImport("advapi32", SetLastError = true)]
     private static extern bool QueryServiceStatus(ServiceHandle service, out ServiceStatus status);

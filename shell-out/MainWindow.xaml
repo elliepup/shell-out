@@ -56,6 +56,9 @@
                         <Setter TargetName="StateIcon" Property="Text" Value="&#xE73E;" />
                         <Setter TargetName="StateIcon" Property="Foreground" Value="{DynamicResource SystemFillColorSuccessBrush}" />
                     </DataTrigger>
+                    <DataTrigger Binding="{Binding State}" Value="Skipped">
+                        <Setter TargetName="StateIcon" Property="Text" Value="&#xE738;" />
+                    </DataTrigger>
                     <DataTrigger Binding="{Binding State}" Value="Warning">
                         <Setter TargetName="StateIcon" Property="Text" Value="&#xE7BA;" />
                         <Setter TargetName="StateIcon" Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
@@ -128,9 +131,12 @@
                              Text="{Binding Computers, UpdateSourceTrigger=PropertyChanged}"
                              VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" />
                     <Grid Grid.Row="2" Margin="0,8,0,16">
-                        <TextBlock VerticalAlignment="Center" Style="{StaticResource Hint}" Margin="0"
-                                   Text="One per line, or separated by commas." />
-                        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+                        <StackPanel HorizontalAlignment="Left">
+                            <TextBlock Style="{StaticResource Hint}" Margin="0" Text="One per line, or separated by commas." />
+                            <CheckBox Margin="0,4,0,0" Content="Re_install if already installed"
+                                      IsChecked="{Binding Force}" IsEnabled="{Binding IsIdle}" />
+                        </StackPanel>
+                        <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top" Orientation="Horizontal">
                             <Button Margin="0,0,8,0" Click="OnCancel" Content="Cancel"
                                     Style="{StaticResource PressableButton}"
                                     Visibility="{Binding IsRunning, Converter={StaticResource VisibleIfTrue}}" />

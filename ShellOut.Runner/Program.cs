@@ -4,72 +4,104 @@ using System.IO;
 using System.ServiceProcess;
 using System.Text;
 using System.Threading;
+using ShellOut.Core;
 
 namespace ShellOut.Runner
 {
     /// <summary>
-    /// Temporary service that is copied to a target PC, runs one MSI, and records its exit code.
-    /// job.txt holds the MSI file name, then any extra msiexec arguments, one per line.
-    /// result.txt receives "exit N" or "error message", ending in a newline once complete.
+    /// Temporary service that is copied to a target PC. It is started once with "check" to see whether
+    /// the package is needed, then with "install". Each writes a JobOutput, ending in a newline once complete.
     /// </summary>
     internal sealed class RunnerService : ServiceBase
     {
         private static readonly string Folder = AppDomain.CurrentDomain.BaseDirectory;
 
+        private RunnerService() => AutoLog = false;
+
         private static void Main(string[] args)
         {
-            // "--console" runs the job directly, for testing without installing a service.
-            if (args.Length == 1 && args[0] == "--console")
-                RunJob();
+            // "--console check" runs a step directly, for testing without installing a service.
+            if (args.Length == 2 && args[0] == "--console")
+                RunStep(args[1], ReadJob());
             else
                 Run(new RunnerService());
         }
 
         protected override void OnStart(string[] args)
         {
-            // Return promptly so Windows sees the service as started, then install in the background.
+            // Return promptly so Windows sees the service as started, then work in the background.
             new Thread(() =>
             {
-                RunJob();
-                Stop();
+                try
+                {
+                    var job = ReadJob();
+                    // Stopping before Windows has marked the service as running would leave it stuck.
+                    using (var self = new ServiceController(job.ServiceName))
+                        self.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
+                    RunStep(args.Length > 0 ? args[0] : "", job);
+                }
+                finally
+                {
+                    Stop();
+                }
             }).Start();
         }
 
-        private static void RunJob()
+        private static Job ReadJob() => JobJson.Read<Job>(File.ReadAllText(Path.Combine(Folder, "job.json")));
+
+        private static void RunStep(string step, Job job)
         {
-            string result;
+            JobOutput output;
             try
             {
-                result = "exit " + Install();
+                output = step switch
+                {
+                    "check" => new JobOutput
+                    {
+                        InstalledVersion = InstalledProducts.FindVersion(job.ProductCode, job.UpgradeCode),
+                        FailedChecks = CheckEvaluator.GetFailures(job.Checks, CheckPhase.Before)
+                    },
+                    "install" => Install(job),
+                    _ => throw new ArgumentException($"Unknown step \"{step}\".")
+                };
             }
             catch (Exception ex)
             {
-                result = "error " + ex.Message.Replace('\r', ' ').Replace('\n', ' ');
+                output = new JobOutput { Error = ex.Message };
             }
 
             // The deploying PC may be reading this file, so allow shared access.
-            using var stream = new FileStream(Path.Combine(Folder, "result.txt"),
+            using var stream = new FileStream(Path.Combine(Folder, step + "-output.json"),
                 FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
-            var bytes = Encoding.UTF8.GetBytes(result + "\n");
+            var bytes = Encoding.UTF8.GetBytes(JobJson.Write(output) + "\n");
             stream.Write(bytes, 0, bytes.Length);
         }
 
-        private static int Install()
+        private static JobOutput Install(Job job)
         {
-            var job = File.ReadAllLines(Path.Combine(Folder, "job.txt"));
-            var msi = Path.Combine(Folder, job[0]);
+            var msi = Path.Combine(Folder, job.MsiName);
             var log = Path.Combine(Folder, "install.log");
-            var extra = job.Length > 1 ? job[1] : "";
+            var arguments = $"/i \"{msi}\" /qn /norestart /L*v \"{log}\" {job.ExtraArguments}";
+            // Windows Installer ignores or rejects a product it already has unless told to reinstall it.
+            // Forcing replaces every file. Otherwise only missing or older files are replaced.
+            if (InstalledProducts.IsInstalled(job.ProductCode))
+                arguments += " REINSTALL=ALL REINSTALLMODE=" + (job.Force ? "vamus" : "vomus");
 
             using var process = Process.Start(new ProcessStartInfo
             {
                 FileName = Path.Combine(Environment.SystemDirectory, "msiexec.exe"),
-                Arguments = $"/i \"{msi}\" /qn /norestart /L*v \"{log}\" {extra}",
+                Arguments = arguments,
                 WorkingDirectory = Folder,
                 UseShellExecute = false
             });
             process!.WaitForExit();
-            return process.ExitCode;
+
+            var installed = process.ExitCode is 0 or 3010 or 1641;
+            return new JobOutput
+            {
+                ExitCode = process.ExitCode,
+                FailedChecks = installed ? CheckEvaluator.GetFailures(job.Checks, CheckPhase.After) : new string[0]
+            };
         }
     }
 }

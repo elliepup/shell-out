@@ -29,11 +29,32 @@ public sealed class BatchDeployerTests : IDisposable
         var saved = _store.SavePackage(SevenZip);
         Assert.NotEqual(0, saved.Id);
 
-        _store.SavePackage(saved with { Name = "7-Zip 25" });
-        Assert.Equal([saved with { Name = "7-Zip 25" }], new Store(_path).GetPackages());
+        var check = new Check { Kind = CheckKind.Registry, Path = @"HKLM\SOFTWARE\7-Zip", Phase = CheckPhase.After };
+        _store.SavePackage(saved with { Name = "7-Zip 25", Checks = [check] });
+        var loaded = Assert.Single(new Store(_path).GetPackages());
+        Assert.Equal((saved.Id, "7-Zip 25", SevenZip.MsiPath), (loaded.Id, loaded.Name, loaded.MsiPath));
+        Assert.Equal([check], loaded.Checks);
 
         _store.DeletePackage(saved.Id);
         Assert.Empty(_store.GetPackages());
+    }
+
+    [Fact]
+    public void UpgradesOlderDatabases()
+    {
+        using (var connection = new SqliteConnection($"Data Source={_path}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                ALTER TABLE packages DROP COLUMN checks;
+                INSERT INTO packages (name, msi_path, arguments) VALUES ('Old', 'old.msi', '');
+                """;
+            command.ExecuteNonQuery();
+        }
+        var package = Assert.Single(new Store(_path).GetPackages());
+        Assert.Equal("Old", package.Name);
+        Assert.Empty(package.Checks);
     }
 
     [Theory]
@@ -42,7 +63,7 @@ public sealed class BatchDeployerTests : IDisposable
     [InlineData(1603, DeploymentStatus.Failed)]
     public async Task RecordsExitCode(int code, DeploymentStatus expected)
     {
-        await Run((_, _, _) => Task.FromResult(new DeployResult(code, "a.log", null)), "PC-1");
+        await Run((_, _, _) => Task.FromResult(DeployResult.FromInstaller(code, [], "a.log")), "PC-1");
 
         var entry = Assert.Single(_store.GetHistory());
         Assert.Equal(("7-Zip", "PC-1"), (entry.PackageName, entry.Computer));
@@ -58,7 +79,7 @@ public sealed class BatchDeployerTests : IDisposable
             "OFF" => throw new DeployException("didn't respond"),
             "LOST" => throw new DeployException("no result") { MayStillBeRunning = true },
             "ODD" => throw new InvalidOperationException("unexpected"),
-            _ => Task.FromResult(new DeployResult(0, null, null))
+            _ => Task.FromResult(new DeployResult(DeploymentStatus.Succeeded, ""))
         }, "OFF", "LOST", "ODD", "GOOD");
 
         Assert.Equal(DeploymentStatus.Failed, results["OFF"].Status);
@@ -78,7 +99,7 @@ public sealed class BatchDeployerTests : IDisposable
             lock (gate) peak = Math.Max(peak, ++running);
             await Task.Delay(50);
             lock (gate) running--;
-            return new DeployResult(0, null, null);
+            return new DeployResult(DeploymentStatus.Succeeded, "");
         }, Enumerable.Range(1, 30).Select(i => $"PC-{i}").ToArray());
 
         Assert.Equal(30, results.Count);
@@ -94,7 +115,7 @@ public sealed class BatchDeployerTests : IDisposable
         {
             if (Interlocked.Increment(ref started) == BatchDeployer.MaxParallel) cancel.Cancel();
             await Task.Delay(Timeout.Infinite, token);
-            return new DeployResult(0, null, null);
+            return new DeployResult(DeploymentStatus.Succeeded, "");
         }, cancel.Token, Enumerable.Range(1, 20).Select(i => $"PC-{i}").ToArray());
 
         Assert.Equal(20, results.Count);
@@ -111,20 +132,20 @@ public sealed class BatchDeployerTests : IDisposable
         Assert.Equal(@"\\server\apps\a.msi", NetworkPath.ToUnc(@"\\server\apps\a.msi"));
     }
 
-    private Task<ConcurrentDictionary<string, TargetResult>> Run(DeployFunction deploy, params string[] computers) =>
+    private Task<ConcurrentDictionary<string, DeployResult>> Run(DeployFunction deploy, params string[] computers) =>
         Run(deploy, CancellationToken.None, computers);
 
-    private async Task<ConcurrentDictionary<string, TargetResult>> Run(DeployFunction deploy,
+    private async Task<ConcurrentDictionary<string, DeployResult>> Run(DeployFunction deploy,
         CancellationToken cancel, params string[] computers)
     {
         var results = new ResultCollector();
-        await new BatchDeployer(_store, deploy).RunAsync(SevenZip, computers, results, cancel);
+        await new BatchDeployer(_store, deploy).RunAsync(SevenZip, computers, results, cancel: cancel);
         return results.Results;
     }
 
     private sealed class ResultCollector : IProgress<TargetUpdate>
     {
-        public ConcurrentDictionary<string, TargetResult> Results { get; } = new();
+        public ConcurrentDictionary<string, DeployResult> Results { get; } = new();
 
         public void Report(TargetUpdate value)
         {

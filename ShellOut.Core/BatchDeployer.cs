@@ -6,7 +6,7 @@ public delegate Task<DeployResult> DeployFunction(DeployRequest request, IProgre
     CancellationToken cancel);
 
 /// <summary>Either progress on one PC or its final result.</summary>
-public sealed record TargetUpdate(string Computer, DeployProgress? Progress = null, TargetResult? Result = null);
+public sealed record TargetUpdate(string Computer, DeployProgress? Progress = null, DeployResult? Result = null);
 
 /// <summary>Deploys a package to several PCs, a few at a time, and records each in the history.</summary>
 /// <param name="deploy">Replaces the real deployment in tests.</param>
@@ -24,18 +24,18 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null)
 
     /// <summary>Reports one result per PC. One PC failing or being cancelled doesn't throw.</summary>
     public async Task RunAsync(Package package, IEnumerable<string> computers, IProgress<TargetUpdate> updates,
-        CancellationToken cancel = default)
+        bool force = false, CancellationToken cancel = default)
     {
         using var slots = new SemaphoreSlim(MaxParallel);
         await Task.WhenAll(computers.Select(computer => Task.Run(async () =>
         {
-            TargetResult result;
+            DeployResult result;
             try
             {
                 await slots.WaitAsync(cancel);
                 try
                 {
-                    result = await DeployOneAsync(package, computer, updates, cancel);
+                    result = await DeployOneAsync(package, computer, updates, force, cancel);
                 }
                 finally
                 {
@@ -54,12 +54,12 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null)
         }, CancellationToken.None)));
     }
 
-    private async Task<TargetResult> DeployOneAsync(Package package, string computer,
-        IProgress<TargetUpdate> updates, CancellationToken cancel)
+    private async Task<DeployResult> DeployOneAsync(Package package, string computer,
+        IProgress<TargetUpdate> updates, bool force, CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
         var id = store.StartDeployment(package, computer);
-        var result = await GetResultAsync(package, computer, updates, cancel);
+        var result = await GetResultAsync(package, computer, updates, force, cancel);
         try
         {
             store.FinishDeployment(id, result);
@@ -71,20 +71,18 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null)
         }
     }
 
-    private async Task<TargetResult> GetResultAsync(Package package, string computer,
-        IProgress<TargetUpdate> updates, CancellationToken cancel)
+    private async Task<DeployResult> GetResultAsync(Package package, string computer,
+        IProgress<TargetUpdate> updates, bool force, CancellationToken cancel)
     {
         try
         {
-            var request = new DeployRequest(computer, package.MsiPath) { ExtraArguments = package.Arguments };
-            var result = await _deploy(request, new Relay(computer, updates), cancel);
-
-            var status = !result.Success ? DeploymentStatus.Failed
-                : result.RebootRequired ? DeploymentStatus.RebootRequired
-                : DeploymentStatus.Succeeded;
-            var message = result.Success ? result.Summary : $"{result.Summary.Trim()} (Exit code {result.ExitCode})";
-            if (result.Warning is not null) message += $" {result.Warning}";
-            return new(status, message, result.ExitCode, result.LogPath);
+            var request = new DeployRequest(computer, package.MsiPath)
+            {
+                ExtraArguments = package.Arguments,
+                Checks = package.Checks,
+                Force = force
+            };
+            return await _deploy(request, new Relay(computer, updates), cancel);
         }
         catch (OperationCanceledException)
         {

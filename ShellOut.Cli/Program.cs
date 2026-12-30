@@ -3,11 +3,16 @@ using ShellOut.Core;
 const string usage = """
     Installs an MSI on another PC.
 
-    Usage: ShellOut.Cli <computer> <path-to-msi> [--args "<options>"] [--timeout <minutes>]
+    Usage: ShellOut.Cli <computer> <path-to-msi> [--args "<options>"] [--timeout <minutes>] [--force]
 
-    Exits with the installer's own code, 1 if it never reported one, or 2 for incorrect usage.
+    PCs that already have this version or a newer one are left alone, unless you use --force.
+
+    Exits with the installer's own code, 0 if it wasn't needed, 1 if it never reported one,
+    or 2 for incorrect usage.
     """;
 
+var force = args.Contains("--force");
+args = [.. args.Where(a => a != "--force")];
 var extra = "";
 var minutes = 30;
 var valid = args.Length >= 2 && args.Length % 2 == 0;
@@ -34,14 +39,14 @@ try
     var request = new DeployRequest(args[0], Path.GetFullPath(args[1]))
     {
         ExtraArguments = extra,
+        Force = force,
         Timeout = TimeSpan.FromMinutes(minutes)
     };
     var result = await Deployer.DeployAsync(request, new StagePrinter(), cancel.Token);
 
-    Console.WriteLine($"{result.Summary} (exit code {result.ExitCode})");
+    Console.WriteLine(result.Message);
     if (result.LogPath is not null) Console.WriteLine($"Log: {result.LogPath}");
-    if (result.Warning is not null) Console.Error.WriteLine($"Warning: {result.Warning}");
-    return result.ExitCode;
+    return result.ExitCode ?? 0;
 }
 catch (DeployException ex)
 {
@@ -66,6 +71,7 @@ internal sealed class StagePrinter : IProgress<DeployProgress>
         Console.WriteLine(value.Stage switch
         {
             DeployStage.Connect => "Connecting...",
+            DeployStage.Check => "Checking...",
             DeployStage.Copy => "Copying installer...",
             DeployStage.Install => "Installing...",
             _ => "Cleaning up..."

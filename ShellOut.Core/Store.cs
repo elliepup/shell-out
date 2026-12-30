@@ -1,17 +1,17 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 
 namespace ShellOut.Core;
 
 /// <param name="Id">0 until the package is saved.</param>
-public sealed record Package(long Id, string Name, string MsiPath, string Arguments);
-
-// Stored in the database by name, so don't rename these.
-public enum DeploymentStatus { Running, Succeeded, RebootRequired, Failed, Cancelled, Unknown }
-
-public sealed record TargetResult(DeploymentStatus Status, string Message, int? ExitCode = null, string? LogPath = null);
+public sealed record Package(long Id, string Name, string MsiPath, string Arguments)
+{
+    public IReadOnlyList<Check> Checks { get; init; } = [];
+}
 
 public sealed record HistoryEntry(string PackageName, string Computer, DateTimeOffset StartedAt,
-    DateTimeOffset? FinishedAt, TargetResult Result);
+    DateTimeOffset? FinishedAt, DeployResult Result);
 
 /// <summary>Saves packages and deployment history in a SQLite file. Safe to use from several threads.</summary>
 public sealed class Store
@@ -19,6 +19,11 @@ public sealed class Store
     // SQLite allows one writer at a time and can fail, rather than wait, when several start together.
     private readonly Lock _lock = new();
     private readonly string _connectionString;
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        Converters = { new JsonStringEnumConverter() },
+        IgnoreReadOnlyProperties = true
+    };
 
     /// <summary>
     /// Kept in the user's own profile because packages run as SYSTEM on other PCs,
@@ -50,24 +55,36 @@ public sealed class Store
                 message TEXT NOT NULL,
                 log_path TEXT);
             """);
+        if (Query("SELECT COUNT(*) FROM pragma_table_info('packages') WHERE name = 'checks'", r => r.GetInt64(0))[0] == 0)
+            Execute("ALTER TABLE packages ADD COLUMN checks TEXT NOT NULL DEFAULT '[]'");
     }
 
     public List<Package> GetPackages() => Query(
-        "SELECT id, name, msi_path, arguments FROM packages ORDER BY name COLLATE NOCASE, id",
-        r => new Package(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3)));
+        "SELECT id, name, msi_path, arguments, checks FROM packages ORDER BY name COLLATE NOCASE, id",
+        r => new Package(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3))
+        {
+            Checks = JsonSerializer.Deserialize<Check[]>(r.GetString(4), Json) ?? []
+        });
 
     /// <summary>Adds the package, or updates it if it already has an ID.</summary>
     public Package SavePackage(Package package)
     {
+        (string, object?)[] values =
+        [
+            ("$name", package.Name), ("$msi", package.MsiPath), ("$args", package.Arguments),
+            ("$checks", JsonSerializer.Serialize(package.Checks, Json))
+        ];
         if (package.Id == 0)
             return package with
             {
-                Id = Query("INSERT INTO packages (name, msi_path, arguments) VALUES ($name, $msi, $args) RETURNING id",
-                    r => r.GetInt64(0), ("$name", package.Name), ("$msi", package.MsiPath), ("$args", package.Arguments))[0]
+                Id = Query("""
+                    INSERT INTO packages (name, msi_path, arguments, checks)
+                    VALUES ($name, $msi, $args, $checks) RETURNING id
+                    """, r => r.GetInt64(0), values)[0]
             };
 
-        Execute("UPDATE packages SET name = $name, msi_path = $msi, arguments = $args WHERE id = $id",
-            ("$name", package.Name), ("$msi", package.MsiPath), ("$args", package.Arguments), ("$id", package.Id));
+        Execute("UPDATE packages SET name = $name, msi_path = $msi, arguments = $args, checks = $checks WHERE id = $id",
+            [.. values, ("$id", package.Id)]);
         return package;
     }
 
@@ -83,7 +100,7 @@ public sealed class Store
         r => r.GetInt64(0), ("$name", package.Name), ("$msi", package.MsiPath), ("$args", package.Arguments),
         ("$computer", computer), ("$now", Now()), ("$status", nameof(DeploymentStatus.Running)))[0];
 
-    public void FinishDeployment(long id, TargetResult result) => Execute("""
+    public void FinishDeployment(long id, DeployResult result) => Execute("""
         UPDATE deployments SET finished_at = $now, status = $status, exit_code = $code,
             message = $message, log_path = $log WHERE id = $id
         """,
@@ -97,7 +114,7 @@ public sealed class Store
         """,
         r => new HistoryEntry(r.GetString(0), r.GetString(1), r.GetDateTimeOffset(2),
             r.IsDBNull(3) ? null : r.GetDateTimeOffset(3),
-            new TargetResult(Enum.Parse<DeploymentStatus>(r.GetString(4)), r.GetString(5),
+            new DeployResult(Enum.Parse<DeploymentStatus>(r.GetString(4)), r.GetString(5),
                 r.IsDBNull(6) ? null : r.GetInt32(6), r.IsDBNull(7) ? null : r.GetString(7))),
         ("$limit", limit));
 

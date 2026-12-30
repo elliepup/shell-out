@@ -7,7 +7,7 @@ using ShellOut.Core;
 
 namespace shell_out;
 
-public enum TargetState { Waiting, Running, Success, Warning, Failure }
+public enum TargetState { Waiting, Running, Success, Skipped, Warning, Failure }
 
 public abstract class Observable : INotifyPropertyChanged
 {
@@ -45,13 +45,14 @@ public sealed class TargetRow(string computer) : Observable
         Detail = progress.Stage switch
         {
             DeployStage.Connect => "Connecting",
+            DeployStage.Check => "Checking",
             DeployStage.Copy => $"Copying {progress.Fraction ?? 0:P0}",
             DeployStage.Install => "Installing 0:00",
             _ => "Cleaning up"
         };
     }
 
-    public void Show(TargetResult result)
+    public void Show(DeployResult result)
     {
         _installTime.Reset();
         State = StateOf(result.Status);
@@ -66,7 +67,8 @@ public sealed class TargetRow(string computer) : Observable
 
     public static TargetState StateOf(DeploymentStatus status) => status switch
     {
-        DeploymentStatus.Succeeded => TargetState.Success,
+        DeploymentStatus.Succeeded or DeploymentStatus.AlreadyInstalled => TargetState.Success,
+        DeploymentStatus.Skipped => TargetState.Skipped,
         DeploymentStatus.Failed => TargetState.Failure,
         _ => TargetState.Warning
     };
@@ -85,6 +87,7 @@ public sealed class HistoryRow(HistoryEntry entry)
     {
         DeploymentStatus.Running => "No result yet",
         DeploymentStatus.Succeeded => "Installed",
+        DeploymentStatus.AlreadyInstalled => "Already installed",
         DeploymentStatus.RebootRequired => "Needs restart",
         DeploymentStatus.Unknown => "Unknown",
         var other => other.ToString()
@@ -99,7 +102,7 @@ public sealed class MainViewModel : Observable
     private CancellationTokenSource? _cancel;
     private Package? _selectedPackage;
     private string _computers = "", _summary = "";
-    private bool _isRunning;
+    private bool _isRunning, _force;
 
     /// <param name="deploy">Replaces the real deployment in tests.</param>
     public MainViewModel(Store store, DeployFunction? deploy = null)
@@ -126,6 +129,9 @@ public sealed class MainViewModel : Observable
         get => _computers;
         set { Set(ref _computers, value); Notify(nameof(CanDeploy)); Notify(nameof(DeployLabel)); }
     }
+
+    /// <summary>Reinstall on PCs that already have the package.</summary>
+    public bool Force { get => _force; set => Set(ref _force, value); }
 
     public string Summary { get => _summary; private set => Set(ref _summary, value); }
 
@@ -186,7 +192,7 @@ public sealed class MainViewModel : Observable
                 row.Show(update.Result);
                 UpdateSummary(package);
             });
-            await _deployer.RunAsync(package, [.. rows.Keys], updates, cancel.Token);
+            await _deployer.RunAsync(package, [.. rows.Keys], updates, Force, cancel.Token);
         }
         finally
         {
@@ -201,9 +207,11 @@ public sealed class MainViewModel : Observable
     {
         var finished = Targets.Count(t => t.IsFinished);
         var failed = Targets.Count(t => t.State == TargetState.Failure);
+        var skipped = Targets.Count(t => t.State == TargetState.Skipped);
         var attention = Targets.Count(t => t.State == TargetState.Warning);
         Summary = $"{package.Name}: {finished} of {Targets.Count} finished"
             + (failed > 0 ? $", {failed} failed" : "")
+            + (skipped > 0 ? $", {skipped} skipped" : "")
             + (attention > 0 ? $", {attention} need{(attention == 1 ? "s" : "")} attention" : "");
     }
 
