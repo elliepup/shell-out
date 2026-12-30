@@ -6,6 +6,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="ShellOut.Tests" />
+  </ItemGroup>
+
   <!-- Source shared with the runner, which targets .NET Framework. -->
   <ItemGroup>
     <Compile Include="..\ShellOut.Shared\*.cs" LinkBase="Shared" />
@@ -13,6 +17,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.*" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
   <!-- Build the runner first, then embed it so there is only one thing to ship. -->

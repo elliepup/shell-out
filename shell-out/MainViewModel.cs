@@ -77,6 +77,36 @@ public sealed class TargetRow(string computer) : Observable
     };
 }
 
+/// <summary>A saved package and whether it's out of date.</summary>
+public sealed class PackageRow(Package package) : Observable
+{
+    private string _status = "";
+    private bool _hasUpdate;
+
+    public Package Package { get; } = package;
+    public string Status { get => _status; private set => Set(ref _status, value); }
+    public bool HasUpdate { get => _hasUpdate; private set => Set(ref _hasUpdate, value); }
+
+    /// <param name="hasCatalog">False if updates have never been checked.</param>
+    /// <param name="webError">Why the package's web page couldn't be checked, if it couldn't.</param>
+    public void Show(UpdateStatus update, bool hasCatalog, string? webError)
+    {
+        var version = Package.Version == "" ? "Version unknown" : Package.Version;
+        HasUpdate = update.State == UpdateState.Available;
+        Status = update.State switch
+        {
+            UpdateState.Available => $"{version}, update to {update.LatestVersion} available",
+            UpdateState.UpToDate => $"{version}, up to date",
+            UpdateState.VersionUnknown => $"{version}, latest is {update.LatestVersion}",
+            UpdateState.NotFound when Package.Web is not null && webError is null => $"{version}, page not checked yet",
+            UpdateState.NotFound when Package.Web is not null => version,
+            UpdateState.NotFound when hasCatalog => $"{version}, not found in winget",
+            _ => version
+        };
+        if (webError is not null) Status += $". {webError}";
+    }
+}
+
 /// <summary>A history entry, worded for display.</summary>
 public sealed class HistoryRow(HistoryEntry entry)
 {
@@ -103,29 +133,45 @@ public sealed class MainViewModel : Observable
     private readonly BatchDeployer _deployer;
     private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(1) };
     private CancellationTokenSource? _cancel;
-    private Package? _selectedPackage, _lastPackage;
-    private string _computers = "", _summary = "";
-    private bool _isRunning, _force;
+    private static readonly TimeSpan CheckInterval = TimeSpan.FromHours(6);
+    private readonly DispatcherTimer _updateClock = new() { Interval = TimeSpan.FromMinutes(15) };
+    private readonly Dictionary<long, string> _webErrors = [];
+    private PackageRow? _selectedRow;
+    private Package? _lastPackage;
+    private string _computers = "", _summary = "", _updateMessage = "";
+    private bool _isRunning, _force, _isChecking;
 
     /// <param name="deploy">Replaces the real deployment in tests.</param>
-    public MainViewModel(Store store, DeployFunction? deploy = null)
+    public MainViewModel(Store store, WingetCatalog catalog, DeployFunction? deploy = null)
     {
         _store = store;
+        Catalog = catalog;
+        Downloader = new InstallerDownloader(catalog);
         _deployer = new BatchDeployer(store, deploy);
         _clock.Tick += (_, _) => { foreach (var target in Targets) target.Tick(); };
         LoadPackages(selectId: null);
         LoadHistory();
+        ShowUpdates();
+        _updateClock.Tick += async (_, _) => await CheckForUpdatesIfDueAsync();
+        _updateClock.Start();
     }
 
-    public ObservableCollection<Package> Packages { get; } = [];
+    public WingetCatalog Catalog { get; }
+    public InstallerDownloader Downloader { get; }
+    public ObservableCollection<PackageRow> Packages { get; } = [];
     public ObservableCollection<TargetRow> Targets { get; } = [];
     public ObservableCollection<HistoryRow> History { get; } = [];
 
-    public Package? SelectedPackage
+    public PackageRow? SelectedRow
     {
-        get => _selectedPackage;
-        set { Set(ref _selectedPackage, value); Notify(nameof(HasPackage)); Notify(nameof(CanDeploy)); }
+        get => _selectedRow;
+        set { Set(ref _selectedRow, value); Notify(nameof(HasPackage)); Notify(nameof(CanDeploy)); }
     }
+
+    public Package? SelectedPackage => SelectedRow?.Package;
+
+    public string UpdateMessage { get => _updateMessage; private set => Set(ref _updateMessage, value); }
+    public bool CanCheckUpdates { get => !_isChecking; private set => Set(ref _isChecking, !value); }
 
     public string Computers
     {
@@ -159,12 +205,86 @@ public sealed class MainViewModel : Observable
         var count => $"_Deploy to {count} PCs"
     };
 
-    public void SavePackage(Package package) => LoadPackages(_store.SavePackage(package).Id);
+    public void SavePackage(Package package)
+    {
+        _webErrors.Remove(package.Id); // The page's rule may have been fixed.
+        LoadPackages(_store.SavePackage(package).Id);
+        ShowUpdates();
+    }
 
     public void DeletePackage(Package package)
     {
         _store.DeletePackage(package.Id);
         LoadPackages(selectId: null);
+        ShowUpdates();
+    }
+
+    public Task CheckForUpdatesIfDueAsync() =>
+        Catalog.DownloadedAt is { } last && DateTime.Now - last < CheckInterval
+            ? Task.CompletedTask
+            : CheckForUpdatesAsync();
+
+    public async Task CheckForUpdatesAsync()
+    {
+        if (!CanCheckUpdates) return;
+        CanCheckUpdates = false;
+        UpdateMessage = "Checking for updates…";
+        string? error = null;
+        try
+        {
+            var pages = CheckWebPagesAsync();
+            try
+            {
+                await Catalog.DownloadAsync();
+            }
+            catch (CatalogException ex)
+            {
+                error = ex.Message;
+            }
+            await pages;
+            LoadPackages(SelectedPackage?.Id);
+            ShowUpdates();
+            if (error is not null) UpdateMessage = error;
+        }
+        finally
+        {
+            CanCheckUpdates = true;
+        }
+    }
+
+    private Task CheckWebPagesAsync() => Task.WhenAll(Packages.Select(r => r.Package).Where(p => p.Web is not null)
+        .Select(async package =>
+        {
+            try
+            {
+                var result = await Downloader.Web.CheckAsync(package.Web!);
+                _store.SetWebVersion(package.Id, result.Version);
+                _webErrors.Remove(package.Id);
+            }
+            catch (CatalogException ex)
+            {
+                _webErrors[package.Id] = ex.Message;
+            }
+        }));
+
+    /// <summary>Compares each package with the catalog we already have.</summary>
+    public void ShowUpdates()
+    {
+        try
+        {
+            var checkedAt = Catalog.DownloadedAt;
+            foreach (var row in Packages)
+            {
+                var id = row.Package.WingetId;
+                row.Show(UpdateStatus.Of(row.Package, id == "" ? null : Catalog.Find(id)?.LatestVersion),
+                    checkedAt is not null, _webErrors.GetValueOrDefault(row.Package.Id));
+            }
+            UpdateMessage = checkedAt is null ? "Updates haven't been checked yet." : $"Checked {checkedAt:g}";
+        }
+        catch (CatalogException ex)
+        {
+            UpdateMessage = ex.Message;
+        }
     }
 
     public void LoadHistory()
@@ -187,7 +307,7 @@ public sealed class MainViewModel : Observable
     public async Task RetryAsync()
     {
         if (!CanRetry) return;
-        var package = Packages.FirstOrDefault(p => p.Id == _lastPackage!.Id) ?? _lastPackage!;
+        var package = Packages.FirstOrDefault(r => r.Package.Id == _lastPackage!.Id)?.Package ?? _lastPackage!;
         await RunAsync(package, [.. Targets.Where(t => t.State == TargetState.Failure)]);
     }
 
@@ -237,7 +357,7 @@ public sealed class MainViewModel : Observable
     private void LoadPackages(long? selectId)
     {
         Packages.Clear();
-        foreach (var package in _store.GetPackages()) Packages.Add(package);
-        SelectedPackage = Packages.FirstOrDefault(p => p.Id == selectId) ?? Packages.FirstOrDefault();
+        foreach (var package in _store.GetPackages()) Packages.Add(new(package));
+        SelectedRow = Packages.FirstOrDefault(r => r.Package.Id == selectId) ?? Packages.FirstOrDefault();
     }
 }

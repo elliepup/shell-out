@@ -13,8 +13,21 @@
         <ResourceDictionary Source="Styles.xaml" />
     </Window.Resources>
     <StackPanel Margin="24,16,24,24">
-        <Label Content="_Name" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=NameBox}" />
-        <TextBox x:Name="NameBox" />
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2*" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <Label Content="_Name" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=NameBox}" />
+                <TextBox x:Name="NameBox" />
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+                <Label Content="_Version" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=VersionBox}" />
+                <TextBox x:Name="VersionBox" />
+            </StackPanel>
+        </Grid>
 
         <Label Margin="0,16,0,6" Content="_Installer" Style="{StaticResource FieldLabel}"
                Target="{Binding ElementName=InstallerBox}" />
@@ -24,10 +37,13 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBox x:Name="InstallerBox" TextChanged="OnInstallerChanged" />
-            <Button Grid.Column="1" Margin="8,0,0,0" Click="OnBrowse" Content="_Browse…"
-                    Style="{StaticResource PressableButton}" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button Margin="8,0,0,0" Click="OnBrowse" Content="_Browse…" Style="{StaticResource PressableButton}" />
+                <Button Margin="8,0,0,0" Click="OnGetFromWinget" Content="_Get from winget…"
+                        Style="{StaticResource PressableButton}" />
+            </StackPanel>
         </Grid>
-        <TextBlock Style="{StaticResource Hint}" Text="An MSI or EXE file on this PC or a network share." />
+        <TextBlock Style="{StaticResource Hint}" Text="An MSI or EXE on this PC or a network share. Winget can download one and fill in the rest." />
 
         <Grid Margin="0,16,0,0">
             <Grid.ColumnDefinitions>
@@ -48,9 +64,26 @@
             </StackPanel>
         </Grid>
 
-        <Label Margin="0,16,0,6" Content="_Checks (optional)" Style="{StaticResource FieldLabel}"
+        <Label Margin="0,16,0,6" Content="_Winget ID, to check for updates (optional)" Style="{StaticResource FieldLabel}"
+               Target="{Binding ElementName=WingetBox}" />
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="WingetBox" TextChanged="OnWingetChanged" />
+            <Button Grid.Column="2" Margin="8,0,0,0" Click="OnWebPage" Content="Web _page…"
+                    Style="{StaticResource PressableButton}" />
+            <Button Grid.Column="1" Margin="8,0,0,0" Click="OnFindWinget" Content="_Find…"
+                    Style="{StaticResource PressableButton}" />
+        </Grid>
+
+        <TextBlock x:Name="WebText" Height="16" Style="{StaticResource Hint}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+
+        <Label Margin="0,12,0,6" Content="_Checks (optional)" Style="{StaticResource FieldLabel}"
                Target="{Binding ElementName=CheckList}" />
-        <ListBox x:Name="CheckList" Height="112" MouseDoubleClick="OnEditCheck"
+        <ListBox x:Name="CheckList" Height="92" MouseDoubleClick="OnEditCheck"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.ItemTemplate>
                 <DataTemplate>

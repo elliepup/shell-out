@@ -12,6 +12,7 @@
     Closing="OnClosing"
     DragOver="OnDragOver"
     Drop="OnDrop"
+    Loaded="OnLoaded"
     WindowStartupLocation="CenterScreen">
 
     <Window.Resources>
@@ -88,6 +89,17 @@
                         <Button HorizontalAlignment="Right" Click="OnAdd" Content="_Add…"
                                 Style="{StaticResource PressableButton}" />
                     </Grid>
+                    <StackPanel Margin="0,16,0,0" DockPanel.Dock="Bottom">
+                        <DockPanel LastChildFill="False">
+                            <Button Click="OnCheckUpdates" Content="Check for _updates"
+                                    IsEnabled="{Binding CanCheckUpdates}" Style="{StaticResource PressableButton}" />
+                            <Button MinWidth="0" Click="OnUpdate" Content="Upda_te…" DockPanel.Dock="Right"
+                                    IsEnabled="{Binding SelectedRow.HasUpdate, FallbackValue=False}"
+                                    Style="{StaticResource PrimaryButton}" />
+                        </DockPanel>
+                        <!-- Room for two lines, so the list doesn't resize when the text changes. -->
+                        <TextBlock MinHeight="32" Style="{StaticResource Hint}" Text="{Binding UpdateMessage}" />
+                    </StackPanel>
                     <StackPanel Margin="0,12,0,0" DockPanel.Dock="Bottom" IsEnabled="{Binding HasPackage}" Orientation="Horizontal">
                         <Button Margin="0,0,8,0" Click="OnEdit" Content="_Edit…" Style="{StaticResource PressableButton}" />
                         <Button Click="OnRemove" Content="_Remove…" Style="{StaticResource PressableButton}" />
@@ -95,10 +107,20 @@
                     <Grid Margin="0,12,0,0">
                         <ListBox x:Name="PackageList" ItemsSource="{Binding Packages}"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                 SelectedItem="{Binding SelectedPackage}">
+                                 SelectedItem="{Binding SelectedRow}">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding InstallerPath}" />
+                                    <StackPanel ToolTip="{Binding Package.InstallerPath}">
+                                        <TextBlock Text="{Binding Package.Name}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock x:Name="StatusText" Margin="0,2,0,0" FontSize="12" Opacity="0.8"
+                                                   Text="{Binding Status}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding HasUpdate}" Value="True">
+                                            <Setter TargetName="StatusText" Property="FontWeight" Value="SemiBold" />
+                                            <Setter TargetName="StatusText" Property="Opacity" Value="1" />
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>

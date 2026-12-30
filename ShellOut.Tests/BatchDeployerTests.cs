@@ -30,11 +30,15 @@ public sealed class BatchDeployerTests : IDisposable
         Assert.NotEqual(0, saved.Id);
 
         var check = new Check { Kind = CheckKind.Registry, Path = @"HKLM\SOFTWARE\7-Zip", Phase = CheckPhase.After };
-        _store.SavePackage(saved with { Name = "7-Zip 25", Checks = [check], SuccessCodes = [5, -1] });
+        _store.SavePackage(saved with { Name = "7-Zip 25", Checks = [check], SuccessCodes = [5, -1], Version = "25.01", WingetId = "7zip.7zip",
+            Web = new("https://example.com", "Version", "x64") });
+        _store.SetWebVersion(saved.Id, "26.07");
         var loaded = Assert.Single(new Store(_path).GetPackages());
         Assert.Equal((saved.Id, "7-Zip 25", SevenZip.InstallerPath), (loaded.Id, loaded.Name, loaded.InstallerPath));
         Assert.Equal([check], loaded.Checks);
         Assert.Equal([5, -1], loaded.SuccessCodes);
+        Assert.Equal(("25.01", "7zip.7zip"), (loaded.Version, loaded.WingetId));
+        Assert.Equal((new WebRule("https://example.com", "Version", "x64"), "26.07"), (loaded.Web, loaded.WebVersion));
 
         _store.DeletePackage(saved.Id);
         Assert.Empty(_store.GetPackages());
@@ -50,6 +54,10 @@ public sealed class BatchDeployerTests : IDisposable
             command.CommandText = """
                 ALTER TABLE packages DROP COLUMN checks;
                 ALTER TABLE packages DROP COLUMN success_codes;
+                ALTER TABLE packages DROP COLUMN version;
+                ALTER TABLE packages DROP COLUMN winget_id;
+                ALTER TABLE packages DROP COLUMN web_rule;
+                ALTER TABLE packages DROP COLUMN web_version;
                 INSERT INTO packages (name, msi_path, arguments) VALUES ('Old', 'old.msi', '');
                 """;
             command.ExecuteNonQuery();
@@ -57,6 +65,7 @@ public sealed class BatchDeployerTests : IDisposable
         var package = Assert.Single(new Store(_path).GetPackages());
         Assert.Equal("Old", package.Name);
         Assert.Empty(package.Checks);
+        Assert.Null(package.Web);
     }
 
     [Theory]

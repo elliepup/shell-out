@@ -7,6 +7,14 @@ namespace ShellOut.Core;
 /// <param name="Id">0 until the package is saved.</param>
 public sealed record Package(long Id, string Name, string InstallerPath, string Arguments)
 {
+    /// <summary>The version of the saved installer, or blank if unknown.</summary>
+    public string Version { get; init; } = "";
+    /// <summary>The app to check for updates, such as VideoLAN.VLC, or blank for none.</summary>
+    public string WingetId { get; init; } = "";
+    /// <summary>A page to check for updates instead of winget.</summary>
+    public WebRule? Web { get; init; }
+    /// <summary>The version last seen on that page, or blank if it hasn't been read.</summary>
+    public string WebVersion { get; init; } = "";
     public IReadOnlyList<int> SuccessCodes { get; init; } = [];
     public IReadOnlyList<Check> Checks { get; init; } = [];
 }
@@ -57,24 +65,32 @@ public sealed class Store
                 log_path TEXT);
             """);
         // Columns added since the first version.
-        AddPackageColumn("checks");
-        AddPackageColumn("success_codes");
+        AddPackageColumn("checks", "[]");
+        AddPackageColumn("success_codes", "[]");
+        AddPackageColumn("version", "");
+        AddPackageColumn("winget_id", "");
+        AddPackageColumn("web_rule", "null");
+        AddPackageColumn("web_version", "");
     }
 
-    /// <summary>Adds a column that holds a JSON list, if the database doesn't have it yet.</summary>
-    private void AddPackageColumn(string name)
+    /// <summary>Adds a text column, if the database doesn't have it yet.</summary>
+    private void AddPackageColumn(string name, string defaultValue)
     {
         if (Query("SELECT COUNT(*) FROM pragma_table_info('packages') WHERE name = $name",
                 r => r.GetInt64(0), ("$name", name))[0] == 0)
-            Execute($"ALTER TABLE packages ADD COLUMN {name} TEXT NOT NULL DEFAULT '[]'");
+            Execute($"ALTER TABLE packages ADD COLUMN {name} TEXT NOT NULL DEFAULT '{defaultValue}'");
     }
 
     public List<Package> GetPackages() => Query(
-        "SELECT id, name, msi_path, arguments, checks, success_codes FROM packages ORDER BY name COLLATE NOCASE, id",
+        "SELECT id, name, msi_path, arguments, checks, success_codes, version, winget_id, web_rule, web_version FROM packages ORDER BY name COLLATE NOCASE, id",
         r => new Package(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3))
         {
             Checks = JsonSerializer.Deserialize<Check[]>(r.GetString(4), Json) ?? [],
-            SuccessCodes = JsonSerializer.Deserialize<int[]>(r.GetString(5), Json) ?? []
+            SuccessCodes = JsonSerializer.Deserialize<int[]>(r.GetString(5), Json) ?? [],
+            Version = r.GetString(6),
+            WingetId = r.GetString(7),
+            Web = JsonSerializer.Deserialize<WebRule>(r.GetString(8), Json),
+            WebVersion = r.GetString(9)
         });
 
     /// <summary>Adds the package, or updates it if it already has an ID.</summary>
@@ -84,24 +100,32 @@ public sealed class Store
         [
             ("$name", package.Name), ("$msi", package.InstallerPath), ("$args", package.Arguments),
             ("$checks", JsonSerializer.Serialize(package.Checks, Json)),
-            ("$codes", JsonSerializer.Serialize(package.SuccessCodes, Json))
+            ("$codes", JsonSerializer.Serialize(package.SuccessCodes, Json)),
+            ("$version", package.Version), ("$winget", package.WingetId),
+            ("$web", JsonSerializer.Serialize(package.Web, Json)), ("$webVersion", package.WebVersion)
         ];
         if (package.Id == 0)
             return package with
             {
                 Id = Query("""
-                    INSERT INTO packages (name, msi_path, arguments, checks, success_codes)
-                    VALUES ($name, $msi, $args, $checks, $codes) RETURNING id
+                    INSERT INTO packages (name, msi_path, arguments, checks, success_codes, version, winget_id,
+                        web_rule, web_version)
+                    VALUES ($name, $msi, $args, $checks, $codes, $version, $winget, $web, $webVersion) RETURNING id
                     """, r => r.GetInt64(0), values)[0]
             };
 
         Execute("""
             UPDATE packages SET name = $name, msi_path = $msi, arguments = $args, checks = $checks,
-                success_codes = $codes WHERE id = $id
+                success_codes = $codes, version = $version, winget_id = $winget,
+                web_rule = $web, web_version = $webVersion WHERE id = $id
             """,
             [.. values, ("$id", package.Id)]);
         return package;
     }
+
+    /// <summary>Records what a page says without touching the rest of the package, which may be being edited.</summary>
+    public void SetWebVersion(long id, string version) =>
+        Execute("UPDATE packages SET web_version = $version WHERE id = $id", ("$version", version), ("$id", id));
 
     /// <summary>Deletes the package. Its deployment history is kept.</summary>
     public void DeletePackage(long id) => Execute("DELETE FROM packages WHERE id = $id", ("$id", id));

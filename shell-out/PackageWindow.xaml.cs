@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Automation.Peers;
@@ -11,17 +12,29 @@ namespace shell_out;
 /// <summary>Adds or edits a package. <see cref="Package"/> holds the result if the dialog returns true.</summary>
 public partial class PackageWindow : Window
 {
-    private readonly ObservableCollection<Check> _checks;
+    private ObservableCollection<Check> _checks;
 
-    public PackageWindow(Package package)
+    private readonly WingetCatalog _catalog;
+    private readonly InstallerDownloader _downloader;
+    private readonly string _downloadFolder;
+    private WebRule? _web;
+    private string _webVersion = "";
+
+    /// <param name="downloadFolder">Where to keep installers downloaded from winget.</param>
+    public PackageWindow(Package package, WingetCatalog catalog, InstallerDownloader downloader, string downloadFolder)
     {
         InitializeComponent();
+        (_catalog, _downloader, _downloadFolder) = (catalog, downloader, downloadFolder);
         Package = package;
         Title = package.Id == 0 ? "Add package" : "Edit package";
         (NameBox.Text, OptionsBox.Text, InstallerBox.Text) = (package.Name, package.Arguments, package.InstallerPath);
         ShowOptionsHint();
         CodesBox.Text = string.Join(", ", package.SuccessCodes);
-        if (package.Id == 0 && package.InstallerPath != "") SuggestOptions(package.InstallerPath);
+        (VersionBox.Text, WingetBox.Text) = (package.Version, package.WingetId);
+        UseWebPage(package.Web, package.WebVersion);
+        if (package.Id == 0 && package.InstallerPath != "") SuggestDetails(package.InstallerPath);
+        // Packages saved before versions were recorded.
+        else if (package.Version == "") VersionBox.Text = InstallerType.ReadVersion(package.InstallerPath) ?? "";
         CheckList.ItemsSource = _checks = [.. package.Checks];
         CheckList.SelectedIndex = 0;
         NameBox.SelectAll();
@@ -35,7 +48,95 @@ public partial class PackageWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         InstallerBox.Text = dialog.FileName;
         if (NameBox.Text.Trim() == "") NameBox.Text = Path.GetFileNameWithoutExtension(dialog.FileName);
-        SuggestOptions(dialog.FileName);
+        SuggestDetails(dialog.FileName);
+    }
+
+    /// <summary>Finds an app, downloads its installer, and fills in everything we know about it.</summary>
+    private void OnGetFromWinget(object sender, RoutedEventArgs e)
+    {
+        var search = new WingetWindow(_catalog, NameBox.Text.Trim()) { Owner = this };
+        if (search.ShowDialog() != true) return;
+
+        TryParseCodes(CodesBox.Text, out var codes);
+        var draft = Package with
+        {
+            Name = NameBox.Text.Trim() is { Length: > 0 } name ? name : search.Selected!.Name,
+            InstallerPath = InstallerBox.Text.Trim().Trim('"'),
+            Arguments = OptionsBox.Text.Trim(),
+            Version = VersionBox.Text.Trim(),
+            WingetId = search.Selected!.Id,
+            Web = null,
+            SuccessCodes = codes,
+            Checks = [.. _checks]
+        };
+        var download = new UpdateWindow(draft, _downloader, _downloadFolder) { Owner = this };
+        if (download.ShowDialog() != true) return;
+
+        var result = download.Package;
+        (NameBox.Text, InstallerBox.Text, OptionsBox.Text) = (result.Name, result.InstallerPath, result.Arguments);
+        (VersionBox.Text, WingetBox.Text) = (result.Version, result.WingetId);
+        CodesBox.Text = string.Join(", ", result.SuccessCodes);
+        CheckList.ItemsSource = _checks = [.. result.Checks];
+        CheckList.SelectedIndex = 0;
+        ErrorText.Text = "";
+    }
+
+    private void OnFindWinget(object sender, RoutedEventArgs e)
+    {
+        var dialog = new WingetWindow(_catalog, NameBox.Text.Trim()) { Owner = this };
+        if (dialog.ShowDialog() == true) WingetBox.Text = dialog.Selected!.Id;
+    }
+
+    private void OnWebPage(object sender, RoutedEventArgs e)
+    {
+        var dialog = new WebRuleWindow(_web, _downloader.Web) { Owner = this };
+        if (dialog.ShowDialog() == true) UseWebPage(dialog.Rule, dialog.Version);
+    }
+
+    /// <summary>A package checks either winget or a page, so choosing one clears the other.</summary>
+    private void UseWebPage(WebRule? rule, string version)
+    {
+        if (rule is not null) WingetBox.Text = "";
+        (_web, _webVersion) = (rule, version);
+        WebText.Text = rule is null ? "Not in winget? Use a web page instead." : $"Checks {rule.PageUrl}";
+    }
+
+    private void OnWingetChanged(object sender, TextChangedEventArgs e)
+    {
+        if (WingetBox.Text.Trim() != "") UseWebPage(null, "");
+    }
+
+    /// <summary>Fills in what we can learn from a newly chosen installer.</summary>
+    private void SuggestDetails(string path)
+    {
+        SuggestOptions(path);
+        VersionBox.Text = InstallerType.ReadVersion(path) ?? "";
+        if (WingetBox.Text.Trim() != "" || _web is not null || !InstallerType.IsMsi(path)) return;
+        try
+        {
+            WingetBox.Text = _catalog.FindByMsi(MsiInfo.Read(path))?.Id ?? "";
+        }
+        catch (Exception ex) when (ex is Win32Exception or CatalogException)
+        {
+            // Only a suggestion, so it can stay blank.
+        }
+    }
+
+    /// <summary>Corrects the ID's capitalization, and rejects it if we know it doesn't exist.</summary>
+    private bool TryGetWingetId(out string id)
+    {
+        id = WingetBox.Text.Trim();
+        try
+        {
+            if (id == "" || _catalog.DownloadedAt is null) return true;
+            if (_catalog.Find(id) is not { } match) return false;
+            id = match.Id;
+        }
+        catch (CatalogException)
+        {
+            // Can't tell, so accept it.
+        }
+        return true;
     }
 
     private void OnInstallerChanged(object sender, TextChangedEventArgs e) => ShowOptionsHint();
@@ -103,6 +204,10 @@ public partial class PackageWindow : Window
         else if (!InstallerType.IsSupported(path)) ShowError("Choose an MSI or EXE file.", InstallerBox);
         else if (!Path.IsPathFullyQualified(path) || !File.Exists(path)) ShowError("Couldn't find that installer.", InstallerBox);
         else if (!TryParseCodes(CodesBox.Text, out var codes)) ShowError("Success codes must be numbers, such as 5, 100.", CodesBox);
+        else if (VersionBox.Text.Trim() != "" && !VersionNumber.IsValid(VersionBox.Text))
+            ShowError("Enter a version number, such as 3.0.21.", VersionBox);
+        else if (!TryGetWingetId(out var wingetId))
+            ShowError("Winget doesn't have an app with that ID. Use Find to look it up.", WingetBox);
         else if (!ConfirmNoOptions(path)) OptionsBox.Focus();
         else
         {
@@ -111,6 +216,10 @@ public partial class PackageWindow : Window
                 Name = name,
                 InstallerPath = NetworkPath.ToUnc(path),
                 Arguments = OptionsBox.Text.Trim(),
+                Version = VersionBox.Text.Trim(),
+                WingetId = wingetId,
+                Web = _web,
+                WebVersion = _webVersion,
                 SuccessCodes = codes,
                 Checks = [.. _checks]
             };
