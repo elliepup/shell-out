@@ -30,6 +30,8 @@ public sealed class JobOutput
     /// <summary>The package has "already installed" checks, and all of them are met.</summary>
     [DataMember] public bool InstalledChecksMet { get; set; }
     [DataMember] public int ExitCode { get; set; }
+    /// <summary>Apps the installer added or changed in Windows' "Installed apps".</summary>
+    [DataMember] public string[] ChangedApps { get; set; } = new string[0];
     [DataMember] public string[] FailedChecks { get; set; } = new string[0];
     /// <summary>Set if the runner itself failed.</summary>
     [DataMember] public string? Error { get; set; }

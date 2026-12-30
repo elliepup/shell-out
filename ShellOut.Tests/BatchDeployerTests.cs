@@ -65,7 +65,8 @@ public sealed class BatchDeployerTests : IDisposable
     [InlineData(1603, DeploymentStatus.Failed)]
     public async Task RecordsExitCode(int code, DeploymentStatus expected)
     {
-        await Run((_, _, _) => Task.FromResult(DeployResult.FromInstaller(code, [], true, [], "a.log")), "PC-1");
+        await Run((request, _, _) => Task.FromResult(
+            DeployResult.FromInstaller(request, new() { ExitCode = code }, "a.log")), "PC-1");
 
         var entry = Assert.Single(_store.GetHistory());
         Assert.Equal(("7-Zip", "PC-1"), (entry.PackageName, entry.Computer));

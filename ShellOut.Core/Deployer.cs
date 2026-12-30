@@ -69,8 +69,7 @@ public static partial class Deployer
                 Attempt(() => RemoteService.Start(computer, jobName, "install"), $"Couldn't start the installer on {computer}");
                 installerStarted = true;
                 var output = await WaitForInstallAsync(request, computer, jobName, folder, cancel);
-                result = DeployResult.FromInstaller(output.ExitCode, request.SuccessCodes, msi is not null,
-                    output.FailedChecks, TrySaveLog(computer, request.InstallerPath, folder));
+                result = DeployResult.FromInstaller(request, output, TrySaveLog(computer, request.InstallerPath, folder));
             }
             finished = true;
 

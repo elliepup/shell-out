@@ -92,7 +92,7 @@ public sealed class HistoryRow(HistoryEntry entry)
         DeploymentStatus.Succeeded => "Installed",
         DeploymentStatus.AlreadyInstalled => "Already installed",
         DeploymentStatus.RebootRequired => "Needs restart",
-        DeploymentStatus.Unknown => "Unknown",
+        DeploymentStatus.Unconfirmed => "Not confirmed",
         var other => other.ToString()
     };
 }

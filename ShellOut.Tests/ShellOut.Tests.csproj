@@ -15,7 +15,7 @@
 
   <!-- The runner targets .NET Framework, so its logic is compiled in here to test it. -->
   <ItemGroup>
-    <Compile Include="..\ShellOut.Runner\CheckEvaluator.cs;..\ShellOut.Runner\InstalledProducts.cs" LinkBase="Runner" />
+    <Compile Include="..\ShellOut.Runner\CheckEvaluator.cs;..\ShellOut.Runner\InstalledProducts.cs;..\ShellOut.Runner\InstalledApps.cs" LinkBase="Runner" />
   </ItemGroup>
 
   <ItemGroup>

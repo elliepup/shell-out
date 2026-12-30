@@ -65,7 +65,8 @@ public sealed class CheckTests
     public void UnmetChecksDecideTheResult()
     {
         Assert.Equal(DeploymentStatus.Skipped, DeployResult.FromChecks(new() { FailedChecks = ["a exists"] }, null, true)?.Status);
-        Assert.Equal(DeploymentStatus.Failed, DeployResult.FromInstaller(0, [], true, ["a exists"], null).Status);
+        Assert.Equal(DeploymentStatus.Failed, DeployResult.FromInstaller(
+            new("PC", "a.msi"), new() { FailedChecks = ["a exists"] }, null).Status);
     }
 
     [Fact]
@@ -83,7 +84,44 @@ public sealed class CheckTests
     [InlineData(3010, DeploymentStatus.RebootRequired)]
     [InlineData(1, DeploymentStatus.Failed)]
     public void UnderstandsExeExitCodes(int code, DeploymentStatus expected) =>
-        Assert.Equal(expected, DeployResult.FromInstaller(code, [5], false, [], null).Status);
+        Assert.Equal(expected, DeployResult.FromInstaller(new("PC", "a.exe") { SuccessCodes = [5] },
+            new() { ExitCode = code, ChangedApps = ["App 1.0"] }, null).Status);
+
+    [Theory]
+    [InlineData("a.exe", false, false, DeploymentStatus.Unconfirmed)]
+    [InlineData("a.exe", true, false, DeploymentStatus.Succeeded)]
+    [InlineData("a.exe", false, true, DeploymentStatus.Succeeded)]
+    [InlineData("a.msi", false, false, DeploymentStatus.Succeeded)]
+    public void ExeSuccessNeedsProof(string installer, bool appChanged, bool hasCheck, DeploymentStatus expected)
+    {
+        var request = new DeployRequest("PC", installer)
+        {
+            Checks = hasCheck ? [new() { Path = @"C:\a.exe", Phase = CheckPhase.After }] : []
+        };
+        var output = new JobOutput { ChangedApps = appChanged ? ["App 1.0"] : [] };
+        Assert.Equal(expected, DeployResult.FromInstaller(request, output, null).Status);
+    }
+
+    [Fact]
+    public void NamesTheAppsThatChanged()
+    {
+        var before = new Dictionary<string, string> { ["same"] = "Same 1.0", ["vlc"] = "VLC 3.0.20", ["gone"] = "Gone 1.0" };
+        var after = new Dictionary<string, string> { ["same"] = "Same 1.0", ["vlc"] = "VLC 3.0.21", ["new"] = "New 2.0" };
+        var changes = InstalledApps.GetChanges(before, after);
+        Assert.Equal(["New 2.0", "VLC 3.0.21"], changes);
+        Assert.Equal("Installed New 2.0, VLC 3.0.21.",
+            DeployResult.FromInstaller(new("PC", "a.exe"), new() { ChangedApps = changes }, null).Message);
+    }
+
+    [Theory]
+    [InlineData("VLC media player", "3.0.21", "VLC media player 3.0.21")]
+    [InlineData("7-Zip 25.01 (x64)", "25.01", "7-Zip 25.01 (x64)")]
+    [InlineData("App", null, "App")]
+    public void DescribesApps(string name, string? version, string expected) =>
+        Assert.Equal(expected, InstalledApps.Describe(name, version));
+
+    [Fact]
+    public void ReadsThisPcsApps() => Assert.NotEmpty(InstalledApps.Read());
 
     [Theory]
     [InlineData("app.exe", "xx Nullsoft.NSIS.exehead xx", "/S")]

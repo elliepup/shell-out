@@ -19,7 +19,9 @@ public sealed record DeployRequest(string Computer, string InstallerPath)
 // Saved in the database by name, so don't rename these.
 public enum DeploymentStatus
 {
-    Running, Succeeded, RebootRequired, Failed, Cancelled, Unknown, AlreadyInstalled, Skipped
+    Running, Succeeded, RebootRequired, Failed, Cancelled, Unknown, AlreadyInstalled, Skipped,
+    /// <summary>The installer reported success, but there was no other sign that it worked.</summary>
+    Unconfirmed
 }
 
 /// <summary>How a deployment ended, whether or not anything was installed.</summary>
@@ -29,24 +31,36 @@ public sealed record DeployResult(DeploymentStatus Status, string Message, int? 
     /// <summary>Codes that installers commonly use for success. The last two mean a restart is needed.</summary>
     public static readonly int[] UsualSuccessCodes = [0, 3010, 1641];
 
-    /// <param name="successCodes">Besides the usual ones.</param>
-    public static DeployResult FromInstaller(int exitCode, IReadOnlyList<int> successCodes, bool isMsi,
-        IReadOnlyList<string> failedChecks, string? logPath)
+    public static DeployResult FromInstaller(DeployRequest request, JobOutput output, string? logPath)
     {
+        var exitCode = output.ExitCode;
+        var failedChecks = output.FailedChecks;
+        var isMsi = InstallerType.IsMsi(request.InstallerPath);
+        var apps = output.ChangedApps.Length > 3
+            ? $"{string.Join(", ", output.ChangedApps.Take(3))} and {output.ChangedApps.Length - 3} more"
+            : string.Join(", ", output.ChangedApps);
+        var installed = apps == "" ? "Installed successfully." : $"Installed {apps}.";
+
         var (status, message) = exitCode switch
         {
-            0 => (DeploymentStatus.Succeeded, "Installed successfully."),
-            3010 => (DeploymentStatus.RebootRequired, "Installed. The PC needs a restart to finish."),
-            1641 => (DeploymentStatus.RebootRequired, "Installed. The installer has started a restart."),
-            _ when successCodes.Contains(exitCode) =>
-                (DeploymentStatus.Succeeded, $"Installed successfully. (Exit code {exitCode})"),
+            0 => (DeploymentStatus.Succeeded, installed),
+            3010 => (DeploymentStatus.RebootRequired, $"{installed} The PC needs a restart to finish."),
+            1641 => (DeploymentStatus.RebootRequired, $"{installed} The installer has started a restart."),
+            _ when request.SuccessCodes.Contains(exitCode) =>
+                (DeploymentStatus.Succeeded, $"{installed} (Exit code {exitCode})"),
             // Windows Installer codes are standard Windows error codes, so Windows can describe them.
             _ when isMsi => (DeploymentStatus.Failed,
                 $"{new System.ComponentModel.Win32Exception(exitCode).Message.Trim()} (Exit code {exitCode})"),
             // Every EXE defines its own codes.
             _ => (DeploymentStatus.Failed, $"The installer failed with exit code {exitCode}.")
         };
-        if (failedChecks.Count > 0)
+        // Windows Installer's own result can be trusted. An EXE's needs something to back it up.
+        var hasProof = isMsi || apps != "" || request.Checks.Any(c => c.Phase == CheckPhase.After);
+        if (status == DeploymentStatus.Succeeded && !hasProof)
+            (status, message) = (DeploymentStatus.Unconfirmed,
+                "The installer reported success, but nothing changed in Installed apps. This version may already "
+                + "have been installed. Add an \"after\" check to the package to be sure.");
+        if (failedChecks.Length > 0)
             (status, message) = (DeploymentStatus.Failed,
                 $"The installer finished, but a check wasn't met: {string.Join("; ", failedChecks)}."
                 + (status == DeploymentStatus.RebootRequired ? " The PC also needs a restart." : ""));

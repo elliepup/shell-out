@@ -85,6 +85,7 @@ namespace ShellOut.Runner
         private static JobOutput Install(Job job)
         {
             var installer = Path.Combine(Folder, job.InstallerName);
+            var appsBefore = InstalledApps.Read();
             using var process = Process.Start(new ProcessStartInfo
             {
                 FileName = job.ProductCode == null
@@ -99,9 +100,18 @@ namespace ShellOut.Runner
             process!.WaitForExit();
 
             var installed = job.SuccessCodes.Contains(process.ExitCode);
+            var changedApps = InstalledApps.GetChanges(appsBefore, InstalledApps.Read());
+            // Some EXEs exit while another process finishes the job, so give that a chance.
+            for (var i = 0; i < 15 && installed && job.ProductCode == null && changedApps.Length == 0; i++)
+            {
+                Thread.Sleep(1000);
+                changedApps = InstalledApps.GetChanges(appsBefore, InstalledApps.Read());
+            }
+
             return new JobOutput
             {
                 ExitCode = process.ExitCode,
+                ChangedApps = changedApps,
                 FailedChecks = installed ? CheckEvaluator.GetFailures(job.Checks, CheckPhase.After) : new string[0]
             };
         }
