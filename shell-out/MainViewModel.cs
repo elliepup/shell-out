@@ -61,13 +61,16 @@ public sealed class TargetRow(string computer) : Observable
         State = target.Result is { } result ? StateOf(result.Status)
             : target.Progress is null ? TargetState.Waiting : TargetState.Running;
         LogPath = target.Result?.LogPath;
-        Detail = target.Result?.Message ?? target.Progress?.Stage switch
+        var step = target.Progress?.Step is { Length: > 0 } name ? $"{name} \u00b7 " : "";
+        Detail = target.Result?.Message ?? step + target.Progress?.Stage switch
         {
             null => "Waiting",
             DeployStage.Connect => "Connecting",
             DeployStage.Check => "Checking",
             DeployStage.Copy => $"Copying {target.Progress.Fraction ?? 0:P0}",
             DeployStage.Install => $@"Installing {TimeSpan.FromSeconds(target.InstallSeconds):m\:ss}",
+            DeployStage.Script => $@"Running {TimeSpan.FromSeconds(target.InstallSeconds):m\:ss}",
+            DeployStage.Wait => $@"Waiting {TimeSpan.FromSeconds(target.InstallSeconds):m\:ss}",
             _ => "Cleaning up"
         };
     }
@@ -81,16 +84,36 @@ public sealed class TargetRow(string computer) : Observable
     };
 }
 
-/// <summary>A saved package and whether it's out of date.</summary>
-public sealed class PackageRow(Package package) : Observable
+/// <summary>Something to deploy: a package or a sequence.</summary>
+public abstract class ItemRow(ItemKind kind, long id, string name) : Observable
 {
     private string _status = "";
     private bool _hasUpdate;
 
+    public ItemKind ItemKind => kind;
+    public long Id => id;
+    public string Name => name;
+    public string Group => kind == ItemKind.Package ? "Packages" : "Sequences";
+    public string Status { get => _status; protected set => Set(ref _status, value); }
+    public bool HasUpdate { get => _hasUpdate; protected set => Set(ref _hasUpdate, value); }
+}
+
+public sealed class SequenceRow : ItemRow
+{
+    public SequenceRow(Sequence sequence) : base(ItemKind.Sequence, sequence.Id, sequence.Name)
+    {
+        Sequence = sequence;
+        Status = sequence.Steps.Count == 1 ? "1 step" : $"{sequence.Steps.Count} steps";
+    }
+
+    public Sequence Sequence { get; }
+}
+
+/// <summary>A saved package and whether it's out of date.</summary>
+public sealed class PackageRow(Package package) : ItemRow(ItemKind.Package, package.Id, package.Name)
+{
     public Package Package { get; } = package;
     public string Kind { get; } = InstallerType.IsMsi(package.InstallerPath) ? "MSI" : "EXE";
-    public string Status { get => _status; private set => Set(ref _status, value); }
-    public bool HasUpdate { get => _hasUpdate; private set => Set(ref _hasUpdate, value); }
 
     /// <param name="webError">Why the package's web page couldn't be checked, if it couldn't.</param>
     public void Show(UpdateStatus update, string? webError)
@@ -117,7 +140,7 @@ public sealed class HistoryRow(HistoryEntry entry)
     public TargetState State { get; } = TargetRow.StateOf(entry.Result.Status);
     public string Started { get; } = Friendly.Date(entry.StartedAt);
     public string StartedExactly { get; } = Friendly.ExactDate(entry.StartedAt);
-    public string PackageName { get; } = entry.PackageName;
+    public string Name { get; } = entry.Name;
     public string Computer { get; } = entry.Computer;
     public string StartedBy { get; } = entry.StartedBy;
     public string Who { get; } = Friendly.Account(entry.StartedBy);
@@ -127,7 +150,7 @@ public sealed class HistoryRow(HistoryEntry entry)
     public string Status { get; } = entry.Result.Status switch
     {
         DeploymentStatus.Running => "No result yet",
-        DeploymentStatus.Succeeded => "Installed",
+        DeploymentStatus.Succeeded => entry.Kind == ItemKind.Sequence ? "Finished" : "Installed",
         DeploymentStatus.AlreadyInstalled => "Already installed",
         DeploymentStatus.RebootRequired => "Needs restart",
         DeploymentStatus.Unconfirmed => "Not confirmed",
@@ -143,7 +166,9 @@ public sealed class ChangeRow(Change change)
     public string Account { get; } = change.Account;
     public string Who { get; } = Friendly.Account(change.Account);
     public string Subject { get; } = change.Subject;
-    public string Description { get; } = change.Description;
+    public string Description { get; } = change.Description.Split('\n')[0];
+    /// <summary>Everything about the change, or null if the description already says it all.</summary>
+    public string? Details { get; } = change.Description.Contains('\n') ? change.Description : null;
 }
 
 /// <summary>A scheduled deployment, worded for display.</summary>
@@ -152,7 +177,7 @@ public sealed class ScheduleRow(Schedule schedule)
     public Schedule Schedule { get; } = schedule;
     public string Starts { get; } = Friendly.Date(schedule.StartAt);
     public string StartsExactly { get; } = Friendly.ExactDate(schedule.StartAt);
-    public string PackageName { get; } = schedule.PackageName;
+    public string Name { get; } = schedule.Name;
     public string Count { get; } = schedule.Computers.Length == 1 ? "· 1 PC" : $"· {schedule.Computers.Length} PCs";
     public string CreatedBy { get; } = schedule.CreatedBy;
     public string Who { get; } = Friendly.Account(schedule.CreatedBy);
@@ -186,7 +211,7 @@ public sealed class MainViewModel(ServerClient server) : Observable
 {
     // One refresh at a time, so an older answer can't replace a newer one.
     private readonly SemaphoreSlim _refreshing = new(1);
-    private PackageRow? _selectedRow;
+    private ItemRow? _selectedRow;
     private long? _runId;
     private long _packagesRevision, _historyRevision, _schedulesRevision;
     private string _computers = "", _summary = "", _updateMessage = "", _connectionMessage = "Connecting…", _accountMessage = "";
@@ -196,7 +221,8 @@ public sealed class MainViewModel(ServerClient server) : Observable
     private bool _isConnected, _hasFailed, _isStarting, _isRunning, _force, _isChecking;
 
     public ServerClient Server => server;
-    public ObservableCollection<PackageRow> Packages { get; } = [];
+    /// <summary>Packages, then sequences.</summary>
+    public ObservableCollection<ItemRow> Items { get; } = [];
     public ObservableCollection<TargetRow> Targets { get; } = [];
     public ObservableCollection<HistoryRow> History { get; } = [];
     public ObservableCollection<ScheduleRow> Schedules { get; } = [];
@@ -229,13 +255,11 @@ public sealed class MainViewModel(ServerClient server) : Observable
     /// <summary>Which account deployments use, since that decides which PCs they can reach.</summary>
     public string AccountMessage { get => _accountMessage; private set => Set(ref _accountMessage, value); }
 
-    public PackageRow? SelectedRow
+    public ItemRow? SelectedRow
     {
         get => _selectedRow;
-        set { Set(ref _selectedRow, value); Notify(nameof(HasPackage)); Notify(nameof(CanDeploy)); Notify(nameof(CanSchedule)); }
+        set { Set(ref _selectedRow, value); Notify(nameof(HasSelection)); Notify(nameof(CanDeploy)); Notify(nameof(CanSchedule)); }
     }
-
-    public Package? SelectedPackage => SelectedRow?.Package;
 
     public string UpdateMessage { get => _updateMessage; private set => Set(ref _updateMessage, value); }
     public bool CanCheckUpdates { get => !_isChecking; private set => Set(ref _isChecking, !value); }
@@ -264,9 +288,9 @@ public sealed class MainViewModel(ServerClient server) : Observable
     private bool IsStarting { get => _isStarting; set { _isStarting = value; NotifyRunning(); } }
 
     public bool IsIdle => !IsRunning && !IsStarting;
-    public bool HasPackage => SelectedPackage is not null;
+    public bool HasSelection => SelectedRow is not null;
     public bool CanDeploy => IsIdle && CanSchedule;
-    public bool CanSchedule => HasPackage && BatchDeployer.ParseComputers(Computers).Length > 0;
+    public bool CanSchedule => HasSelection && BatchDeployer.ParseComputers(Computers).Length > 0;
 
     /// <summary>Leaves out PCs with an unknown result, because their installer may still be running.</summary>
     public bool CanRetry => IsIdle && Targets.Any(t => t.State == TargetState.Failure);
@@ -300,7 +324,7 @@ public sealed class MainViewModel(ServerClient server) : Observable
             server = client;
             _runId = null;
             _packagesRevision = _historyRevision = _schedulesRevision = 0;
-            Packages.Clear();
+            Items.Clear();
             Targets.Clear();
             History.Clear();
             Schedules.Clear();
@@ -346,7 +370,7 @@ public sealed class MainViewModel(ServerClient server) : Observable
             if (state.PackagesRevision != _packagesRevision)
             {
                 Options = await server.GetOptionsAsync();
-                ShowPackages(await server.GetPackagesAsync(), SelectedPackage?.Id);
+                ShowItems(await server.GetPackagesAsync(), await server.GetSequencesAsync());
                 _packagesRevision = state.PackagesRevision;
             }
             ShowRun(state.Run);
@@ -385,16 +409,16 @@ public sealed class MainViewModel(ServerClient server) : Observable
         }
     }
 
-    /// <summary>Call after the server saves a package, to show and select it.</summary>
-    public async Task ShowSavedAsync(Package package)
+    /// <summary>Call after the server saves a package or sequence, to show and select it.</summary>
+    public async Task ShowSavedAsync(ItemKind kind, long id)
     {
         await RefreshAsync();
-        SelectedRow = Packages.FirstOrDefault(r => r.Package.Id == package.Id) ?? SelectedRow;
+        SelectedRow = Items.FirstOrDefault(r => r.ItemKind == kind && r.Id == id) ?? SelectedRow;
     }
 
-    public async Task DeletePackageAsync(Package package)
+    public async Task DeleteAsync(ItemRow item)
     {
-        await server.DeletePackageAsync(package.Id);
+        await (item.ItemKind == ItemKind.Sequence ? server.DeleteSequenceAsync(item.Id) : server.DeletePackageAsync(item.Id));
         await RefreshAsync();
     }
 
@@ -429,12 +453,12 @@ public sealed class MainViewModel(ServerClient server) : Observable
         if (!CanDeploy) return;
         await StartAsync(async () =>
         {
-            var run = await server.StartRunAsync(new(SelectedPackage!.Id, BatchDeployer.ParseComputers(Computers), Force));
+            var run = await server.StartRunAsync(new(SelectedRow!.Id, BatchDeployer.ParseComputers(Computers), Force, SelectedRow.ItemKind));
             _runId = run.Id;
         });
     }
 
-    /// <summary>Tries the failed PCs again, using any changes made to the package since.</summary>
+    /// <summary>Tries the failed PCs again, using any changes made to the package or sequence since.</summary>
     public async Task RetryAsync()
     {
         if (CanRetry && _runId is { } id) await StartAsync(() => server.RetryRunAsync(id));
@@ -466,16 +490,18 @@ public sealed class MainViewModel(ServerClient server) : Observable
         Notify(nameof(CanRetry));
     }
 
-    private void ShowPackages(PackageState[] packages, long? selectId)
+    private void ShowItems(PackageState[] packages, Sequence[] sequences)
     {
-        Packages.Clear();
+        var selected = SelectedRow;
+        Items.Clear();
         foreach (var package in packages)
         {
             var row = new PackageRow(package.Package);
             row.Show(package.Update, package.WebError);
-            Packages.Add(row);
+            Items.Add(row);
         }
-        SelectedRow = Packages.FirstOrDefault(r => r.Package.Id == selectId) ?? Packages.FirstOrDefault();
+        foreach (var sequence in sequences) Items.Add(new SequenceRow(sequence));
+        SelectedRow = Items.FirstOrDefault(r => r.ItemKind == selected?.ItemKind && r.Id == selected.Id) ?? Items.FirstOrDefault();
     }
 
     private void ShowRun(RunState? run)
@@ -503,7 +529,7 @@ public sealed class MainViewModel(ServerClient server) : Observable
         var failed = Targets.Count(t => t.State == TargetState.Failure);
         var skipped = Targets.Count(t => t.State == TargetState.Skipped);
         var attention = Targets.Count(t => t.State == TargetState.Warning);
-        Summary = $"{run.PackageName}: {finished} of {Targets.Count} finished"
+        Summary = $"{run.Name}: {finished} of {Targets.Count} finished"
             + (failed > 0 ? $", {failed} failed" : "")
             + (skipped > 0 ? $", {skipped} skipped" : "")
             + (attention > 0 ? $", {attention} need{(attention == 1 ? "s" : "")} attention" : "");

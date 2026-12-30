@@ -1,9 +1,10 @@
 namespace ShellOut.Core;
 
-public enum DeployStage { Connect, Check, Copy, Install, CleanUp }
+public enum DeployStage { Connect, Check, Copy, Install, CleanUp, Script, Wait }
 
 /// <param name="Fraction">0 to 1 when the stage can measure its progress, otherwise null.</param>
-public sealed record DeployProgress(DeployStage Stage, double? Fraction = null);
+/// <param name="Step">Which step of a sequence this is, or blank for a package by itself.</param>
+public sealed record DeployProgress(DeployStage Stage, double? Fraction = null, string Step = "");
 
 public sealed record DeployRequest(string Computer, string InstallerPath)
 {

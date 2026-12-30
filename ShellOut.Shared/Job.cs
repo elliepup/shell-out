@@ -19,6 +19,8 @@ public sealed class Job
     /// <summary>Exit codes that mean the installer worked.</summary>
     [DataMember] public int[] SuccessCodes { get; set; } = new int[0];
     [DataMember] public Check[] Checks { get; set; } = new Check[0];
+    /// <summary>Scripts only. How long to let it run before stopping it.</summary>
+    [DataMember] public int TimeLimitSeconds { get; set; }
 }
 
 /// <summary>What the runner reports after checking or installing.</summary>
@@ -33,6 +35,12 @@ public sealed class JobOutput
     /// <summary>Apps the installer added or changed in Windows' "Installed apps".</summary>
     [DataMember] public string[] ChangedApps { get; set; } = new string[0];
     [DataMember] public string[] FailedChecks { get; set; } = new string[0];
+    /// <summary>What a script's error said, if it had one.</summary>
+    [DataMember] public string? ScriptError { get; set; }
+    /// <summary>The script was stopped because it took too long.</summary>
+    [DataMember] public bool TimedOut { get; set; }
+    /// <summary>The script was stopped because someone cancelled.</summary>
+    [DataMember] public bool WasStopped { get; set; }
     /// <summary>Set if the runner itself failed.</summary>
     [DataMember] public string? Error { get; set; }
 }

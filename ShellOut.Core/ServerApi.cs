@@ -7,7 +7,7 @@ namespace ShellOut.Core;
 public static class ServerApi
 {
     /// <summary>Raise this when a change would confuse an older app or server.</summary>
-    public const int Version = 4;
+    public const int Version = 5;
     public const string PipeName = "ShellOut";
 
     public static readonly JsonSerializerOptions Json = Configure(new(JsonSerializerDefaults.Web));
@@ -29,16 +29,19 @@ public sealed record ServerState(int ApiVersion, string Account, long PackagesRe
 /// <param name="WebError">Why the package's web page couldn't be checked, if it couldn't.</param>
 public sealed record PackageState(Package Package, UpdateStatus Update, string? WebError);
 
-public sealed record RunRequest(long PackageId, string[] Computers, bool Force);
+/// <param name="ItemId">The package or sequence to deploy.</param>
+/// <param name="Force">Reinstall packages that are already installed.</param>
+public sealed record RunRequest(long ItemId, string[] Computers, bool Force, ItemKind Kind = ItemKind.Package);
 
 /// <param name="RetryMinutes">How long after the start to keep trying PCs that are off, or 0 to try once.</param>
-public sealed record ScheduleRequest(long PackageId, string[] Computers, bool Force, DateTimeOffset StartAt, int RetryMinutes);
+public sealed record ScheduleRequest(long ItemId, string[] Computers, bool Force, DateTimeOffset StartAt, int RetryMinutes,
+    ItemKind Kind = ItemKind.Package);
 
-/// <summary>A deployment of one package to some PCs.</summary>
-public sealed record RunState(long Id, string PackageName, bool IsFinished, RunTarget[] Targets);
+/// <summary>A deployment of one package or sequence to some PCs.</summary>
+public sealed record RunState(long Id, string Name, bool IsFinished, RunTarget[] Targets);
 
 /// <param name="Progress">Null while waiting for its turn.</param>
-/// <param name="InstallSeconds">How long the installer has been running.</param>
+/// <param name="InstallSeconds">How long the installer, script, or wait has been running.</param>
 public sealed record RunTarget(string Computer, DeployProgress? Progress, double InstallSeconds, DeployResult? Result);
 
 /// <param name="CurrentInstaller">The package's installer now, to compare who signed it.</param>

@@ -61,6 +61,14 @@ public sealed class ServerClient(string computer = "", string pipeName = ServerA
 
     public Task DeletePackageAsync(long id) => SendAsync(HttpMethod.Delete, $"packages/{id}");
 
+    public Task<Sequence[]> GetSequencesAsync(CancellationToken cancel = default) =>
+        SendAsync<Sequence[]>(HttpMethod.Get, "sequences", null, cancel);
+
+    public Task<Sequence> SaveSequenceAsync(Sequence sequence, CancellationToken cancel = default) =>
+        SendAsync<Sequence>(HttpMethod.Post, "sequences", sequence, cancel);
+
+    public Task DeleteSequenceAsync(long id) => SendAsync(HttpMethod.Delete, $"sequences/{id}");
+
     public Task<HistoryEntry[]> GetHistoryAsync(CancellationToken cancel = default) =>
         SendAsync<HistoryEntry[]>(HttpMethod.Get, "history", null, cancel);
 

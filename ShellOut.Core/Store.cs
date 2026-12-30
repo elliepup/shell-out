@@ -20,8 +20,8 @@ public sealed record Package(long Id, string Name, string InstallerPath, string 
 }
 
 /// <param name="StartedBy">The Windows account that asked for it, or blank for older entries.</param>
-public sealed record HistoryEntry(string PackageName, string Computer, DateTimeOffset StartedAt,
-    DateTimeOffset? FinishedAt, DeployResult Result, string StartedBy);
+public sealed record HistoryEntry(string Name, string Computer, DateTimeOffset StartedAt,
+    DateTimeOffset? FinishedAt, DeployResult Result, string StartedBy, ItemKind Kind = ItemKind.Package);
 
 // Saved in the database by name, so don't rename these.
 public enum ScheduleState
@@ -34,18 +34,21 @@ public enum ScheduleState
 }
 
 /// <summary>A deployment that starts by itself. It's deleted once it finishes normally.</summary>
+/// <param name="ItemId">The package or sequence to deploy.</param>
+/// <param name="Name">What that was called at the time.</param>
 /// <param name="Computers">The PCs still to do.</param>
 /// <param name="NextAt">When to start, or when to try the remaining PCs again.</param>
 /// <param name="Note">What went wrong, if it has ended.</param>
-public sealed record Schedule(long Id, long PackageId, string PackageName, string[] Computers, bool Force,
+public sealed record Schedule(long Id, long ItemId, string Name, string[] Computers, bool Force,
     DateTimeOffset StartAt, int RetryMinutes, string CreatedBy, DateTimeOffset NextAt,
-    ScheduleState State = ScheduleState.Waiting, string Note = "");
+    ScheduleState State = ScheduleState.Waiting, string Note = "", ItemKind Kind = ItemKind.Package);
 
 /// <summary>Something a person changed, kept so it's clear who did what.</summary>
-/// <param name="Subject">The package's name.</param>
+/// <param name="Subject">What was changed, such as a package's name.</param>
+/// <param name="Description">A summary on the first line, sometimes followed by details.</param>
 public sealed record Change(DateTimeOffset At, string Account, string Subject, string Description);
 
-/// <summary>Saves packages, schedules, and deployment history in a SQLite file. Safe to use from several threads.</summary>
+/// <summary>Saves packages, sequences, schedules, and deployment history in a SQLite file. Safe to use from several threads.</summary>
 public sealed class Store
 {
     // SQLite allows one writer at a time and can fail, rather than wait, when several start together.
@@ -97,6 +100,10 @@ public sealed class Store
                 account TEXT NOT NULL,
                 subject TEXT NOT NULL,
                 description TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS sequences (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                steps TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS options (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 value TEXT NOT NULL);
@@ -109,6 +116,8 @@ public sealed class Store
         AddColumn("packages", "web_rule", "null");
         AddColumn("packages", "web_version", "");
         AddColumn("deployments", "started_by", "");
+        AddColumn("deployments", "kind", "Package");
+        AddColumn("schedules", "kind", "Package");
     }
 
     /// <summary>Adds a text column, if the database doesn't have it yet.</summary>
@@ -168,15 +177,45 @@ public sealed class Store
     /// <summary>Deletes the package. Its deployment history is kept.</summary>
     public void DeletePackage(long id) => Execute("DELETE FROM packages WHERE id = $id", ("$id", id));
 
+    public List<Sequence> GetSequences() => Query("SELECT id, name, steps FROM sequences ORDER BY name COLLATE NOCASE, id",
+        r => new Sequence(r.GetInt64(0), r.GetString(1), JsonSerializer.Deserialize<SequenceStep[]>(r.GetString(2), Json) ?? []));
+
+    /// <summary>Adds the sequence, or updates it if it already has an ID.</summary>
+    public Sequence SaveSequence(Sequence sequence)
+    {
+        (string, object?)[] values = [("$name", sequence.Name), ("$steps", JsonSerializer.Serialize(sequence.Steps, Json))];
+        if (sequence.Id == 0)
+            return sequence with
+            {
+                Id = Query("INSERT INTO sequences (name, steps) VALUES ($name, $steps) RETURNING id", r => r.GetInt64(0), values)[0]
+            };
+        Execute("UPDATE sequences SET name = $name, steps = $steps WHERE id = $id", [.. values, ("$id", sequence.Id)]);
+        return sequence;
+    }
+
+    /// <summary>Deletes the sequence. Its deployment history is kept.</summary>
+    public void DeleteSequence(long id) => Execute("DELETE FROM sequences WHERE id = $id", ("$id", id));
+
     /// <summary>Records the start, so there is still a trace if the app closes before the result.</summary>
     /// <returns>The ID to pass to <see cref="FinishDeployment"/>.</returns>
-    public long StartDeployment(Package package, string computer, string startedBy = "") => Query("""
-        INSERT INTO deployments (package_name, msi_path, arguments, computer, started_at, status, message, started_by)
-        VALUES ($name, $msi, $args, $computer, $now, $status, '', $by) RETURNING id
+    public long StartDeployment(Package package, string computer, string startedBy = "") =>
+        StartDeployment(ItemKind.Package, package.Name, package.InstallerPath, package.Arguments, computer, startedBy);
+
+    /// <inheritdoc cref="StartDeployment(Package, string, string)"/>
+    public long StartDeployment(Sequence sequence, string computer, string startedBy = "") =>
+        StartDeployment(ItemKind.Sequence, sequence.Name, "", "", computer, startedBy);
+
+    private long StartDeployment(ItemKind kind, string name, string installer, string arguments, string computer, string startedBy) => Query("""
+        INSERT INTO deployments (kind, package_name, msi_path, arguments, computer, started_at, status, message, started_by)
+        VALUES ($kind, $name, $msi, $args, $computer, $now, $status, '', $by) RETURNING id
         """,
-        r => r.GetInt64(0), ("$name", package.Name), ("$msi", package.InstallerPath), ("$args", package.Arguments),
+        r => r.GetInt64(0), ("$kind", kind.ToString()), ("$name", name), ("$msi", installer), ("$args", arguments),
         ("$computer", computer), ("$now", Now()), ("$status", nameof(DeploymentStatus.Running)),
         ("$by", startedBy))[0];
+
+    /// <summary>Records which step a deployment is on.</summary>
+    public void SetDeploymentProgress(long id, string step) =>
+        Execute("UPDATE deployments SET message = $step WHERE id = $id", ("$step", step), ("$id", id));
 
     public void FinishDeployment(long id, DeployResult result) => Execute("""
         UPDATE deployments SET finished_at = $now, status = $status, exit_code = $code,
@@ -187,49 +226,52 @@ public sealed class Store
 
     /// <summary>Newest first.</summary>
     public List<HistoryEntry> GetHistory(int limit = 500) => Query("""
-        SELECT package_name, computer, started_at, finished_at, status, message, exit_code, log_path, started_by
+        SELECT package_name, computer, started_at, finished_at, status, message, exit_code, log_path, started_by, kind
         FROM deployments ORDER BY id DESC LIMIT $limit
         """,
         r => new HistoryEntry(r.GetString(0), r.GetString(1), r.GetDateTimeOffset(2),
             r.IsDBNull(3) ? null : r.GetDateTimeOffset(3),
             new DeployResult(Enum.Parse<DeploymentStatus>(r.GetString(4)), r.GetString(5),
-                r.IsDBNull(6) ? null : r.GetInt32(6), r.IsDBNull(7) ? null : r.GetString(7)), r.GetString(8)),
+                r.IsDBNull(6) ? null : r.GetInt32(6), r.IsDBNull(7) ? null : r.GetString(7)), r.GetString(8),
+            Enum.Parse<ItemKind>(r.GetString(9))),
         ("$limit", limit));
 
     /// <summary>Call when the server starts, because nothing can still be running then.</summary>
     public void MarkInterrupted() => Execute("""
         UPDATE deployments SET finished_at = $now, status = $unknown,
-            message = 'Shell Out stopped before this finished, so its result is unknown.' WHERE status = $running;
+            message = CASE WHEN message = '' THEN 'Shell Out stopped before this finished, so its result is unknown.'
+                ELSE 'Shell Out stopped during this step, so its result is unknown and later steps didn''t run: ' || message END WHERE status = $running;
         UPDATE schedules SET state = 'Ended', note = 'The server stopped partway through. See History for the PCs it got to.'
             WHERE state = 'Running';
         """,
         ("$now", Now()), ("$unknown", nameof(DeploymentStatus.Unknown)), ("$running", nameof(DeploymentStatus.Running)));
 
-    /// <summary>Whether a PC already got the package, for example because someone deployed it by hand.</summary>
-    public bool HasSucceededSince(string packageName, string computer, DateTimeOffset since) => Query("""
-        SELECT started_at FROM deployments WHERE package_name = $name AND computer = $computer COLLATE NOCASE
+    /// <summary>Whether a PC already got the package or sequence, for example because someone deployed it by hand.</summary>
+    public bool HasSucceededSince(string name, string computer, DateTimeOffset since, ItemKind kind = ItemKind.Package) => Query("""
+        SELECT started_at FROM deployments WHERE kind = $kind AND package_name = $name AND computer = $computer COLLATE NOCASE
             AND status IN ('Succeeded', 'RebootRequired', 'AlreadyInstalled', 'Unconfirmed')
         """,
-        r => r.GetDateTimeOffset(0), ("$name", packageName), ("$computer", computer)).Any(t => t >= since);
+        r => r.GetDateTimeOffset(0), ("$kind", kind.ToString()), ("$name", name), ("$computer", computer)).Any(t => t >= since);
 
     /// <summary>Soonest first.</summary>
     public List<Schedule> GetSchedules() => [.. Query("""
-        SELECT id, package_id, package_name, computers, force, start_at, retry_minutes, created_by, next_at, state, note
+        SELECT id, package_id, package_name, computers, force, start_at, retry_minutes, created_by, next_at, state, note, kind
         FROM schedules
         """,
         r => new Schedule(r.GetInt64(0), r.GetInt64(1), r.GetString(2),
             JsonSerializer.Deserialize<string[]>(r.GetString(3), Json) ?? [], r.GetBoolean(4), r.GetDateTimeOffset(5),
-            r.GetInt32(6), r.GetString(7), r.GetDateTimeOffset(8), Enum.Parse<ScheduleState>(r.GetString(9)), r.GetString(10)))
+            r.GetInt32(6), r.GetString(7), r.GetDateTimeOffset(8), Enum.Parse<ScheduleState>(r.GetString(9)), r.GetString(10),
+            Enum.Parse<ItemKind>(r.GetString(11))))
         .OrderBy(s => s.NextAt)];
 
     public Schedule AddSchedule(Schedule schedule) => schedule with
     {
         Id = Query("""
             INSERT INTO schedules (package_id, package_name, computers, force, start_at, retry_minutes, created_by,
-                next_at, state, note)
-            VALUES ($package, $name, $computers, $force, $start, $retry, $by, $next, $state, $note) RETURNING id
+                next_at, state, note, kind)
+            VALUES ($item, $name, $computers, $force, $start, $retry, $by, $next, $state, $note, $kind) RETURNING id
             """, r => r.GetInt64(0),
-            ("$package", schedule.PackageId), ("$name", schedule.PackageName),
+            ("$item", schedule.ItemId), ("$name", schedule.Name), ("$kind", schedule.Kind.ToString()),
             ("$computers", JsonSerializer.Serialize(schedule.Computers, Json)), ("$force", schedule.Force),
             ("$start", Format(schedule.StartAt)), ("$retry", schedule.RetryMinutes), ("$by", schedule.CreatedBy),
             ("$next", Format(schedule.NextAt)), ("$state", schedule.State.ToString()), ("$note", schedule.Note))[0]

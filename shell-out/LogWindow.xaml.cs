@@ -4,16 +4,16 @@ using System.Windows.Input;
 namespace shell_out;
 
 /// <summary>
-/// Shows an install log. Built in because opening the default app for .log files
+/// Shows a log, or other long text. Built in because opening the default app for .log files
 /// can be denied when this app runs under a separate admin account.
 /// </summary>
 public partial class LogWindow : AppWindow
 {
-    /// <param name="path">Where the log is on the server.</param>
-    public LogWindow(string path, string text)
+    /// <param name="source">Where the text is from, such as the log's path on the server.</param>
+    public LogWindow(string source, string text)
     {
         InitializeComponent();
-        PathText.Text = path;
+        PathText.Text = source;
         LogText.Text = text;
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
         Loaded += (_, _) => ShowFailure();

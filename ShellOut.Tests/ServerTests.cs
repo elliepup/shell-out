@@ -19,6 +19,7 @@ public sealed class ServerTests : IAsyncLifetime
     private readonly ServerClient _client;
     private readonly DataFolder _data;
     private DeployFunction _deploy = (_, _, _) => Task.FromResult(new DeployResult(DeploymentStatus.Succeeded, "ok"));
+    private ScriptFunction _runScript = (_, _, _) => Task.FromResult(new ScriptResult(0));
     private WebApplication? _server;
 
     public ServerTests()
@@ -39,7 +40,8 @@ public sealed class ServerTests : IAsyncLifetime
 
     private async Task StartAsync()
     {
-        _server = ServerHost.Build(_data, _pipe, [], (request, progress, cancel) => _deploy(request, progress, cancel), _web);
+        _server = ServerHost.Build(_data, _pipe, [], (request, progress, cancel) => _deploy(request, progress, cancel), _web,
+            runScript: (request, progress, cancel) => _runScript(request, progress, cancel));
         await _server.StartAsync();
     }
 
@@ -316,7 +318,7 @@ public sealed class ServerTests : IAsyncLifetime
 
         Assert.NotEqual(before.PackagesRevision, (await _client.GetStateAsync(null)).PackagesRevision);
         var change = Assert.Single(await _client.GetChangesAsync());
-        Assert.Equal("PCs at a time: 8 \u2192 1; Installer time limit: 30 minutes \u2192 60 minutes; Hours between update checks: 6 \u2192 0",
+        Assert.Equal("PCs at a time: 8 \u2192 1; Time limit: 30 minutes \u2192 60 minutes; Hours between update checks: 6 \u2192 0",
             change.Description);
 
         // Used right away.
@@ -343,6 +345,90 @@ public sealed class ServerTests : IAsyncLifetime
         await _client.CheckForUpdatesAsync();
         for (var i = 0; i < 100 && _web.Requests == 0; i++) await Task.Delay(20);
         Assert.NotEqual(0, _web.Requests);
+    }
+
+    private static SequenceStep Script(string text, bool always = false) => new() { Kind = StepKind.Script, Script = text, AlwaysRun = always };
+
+    [Fact]
+    public async Task RunsSequences()
+    {
+        var package = await AddPackageAsync();
+        var sequence = await _client.SaveSequenceAsync(new(0, " Update App ",
+            [Script("stop"), new() { Kind = StepKind.Package, PackageId = package.Id }, new() { Kind = StepKind.Wait, WaitSeconds = 1 },
+             Script("start", always: true)]));
+        Assert.Equal("Update App", sequence.Name);
+        Assert.Equal(sequence.Steps, Assert.Single(await _client.GetSequencesAsync()).Steps);
+
+        var ran = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        _runScript = (request, _, _) =>
+        {
+            ran.Enqueue(request.Script);
+            return Task.FromResult(new ScriptResult(0, Output: $"output of {request.Script}"));
+        };
+        _deploy = (request, _, _) =>
+        {
+            ran.Enqueue(Path.GetFileName(request.InstallerPath));
+            return Task.FromResult(new DeployResult(DeploymentStatus.Succeeded, "Installed App."));
+        };
+        var run = await _client.StartRunAsync(new(sequence.Id, ["PC-1"], false, ItemKind.Sequence));
+        var waiting = await WaitAsync(run.Id, r => r.Targets[0].Progress?.Stage == DeployStage.Wait);
+        Assert.Equal("3 of 4 \u00b7 Wait 1 second", waiting.Targets[0].Progress!.Step);
+        run = await WaitAsync(run.Id, r => r.IsFinished);
+        var result = run.Targets[0].Result!;
+        Assert.Equal((DeploymentStatus.Succeeded, "All 4 steps finished."), (result.Status, result.Message));
+        Assert.Equal(["stop", "app.msi", "start"], ran);
+
+        var entry = Assert.Single(await _client.GetHistoryAsync());
+        Assert.Equal((ItemKind.Sequence, "Update App"), (entry.Kind, entry.Name));
+        var log = await _client.GetLogAsync(entry.Result.LogPath!);
+        Assert.Contains("output of stop", log);
+        Assert.Contains("Step 2 of 4, Install App", log);
+    }
+
+    [Fact]
+    public async Task ChecksAndRecordsSequences()
+    {
+        var package = await AddPackageAsync();
+        await Assert.ThrowsAsync<ServerException>(() => _client.SaveSequenceAsync(new(0, "", [Script("a")])));
+        await Assert.ThrowsAsync<ServerException>(() => _client.SaveSequenceAsync(new(0, "S", [])));
+        await Assert.ThrowsAsync<ServerException>(() => _client.SaveSequenceAsync(new(0, "S", [Script(" ")])));
+        await Assert.ThrowsAsync<ServerException>(() =>
+            _client.SaveSequenceAsync(new(0, "S", [new() { Kind = StepKind.Package, PackageId = 999 }])));
+        await Assert.ThrowsAsync<ServerException>(() =>
+            _client.SaveSequenceAsync(new(0, "S", [new() { Kind = StepKind.Wait, WaitSeconds = 0 }])));
+
+        var install = new SequenceStep { Kind = StepKind.Package, PackageId = package.Id };
+        var script = Script("one\ntwo\nthree") with { Name = "Prepare" };
+        var sequence = await _client.SaveSequenceAsync(new(0, "S", [script, install]));
+        await _client.SaveSequenceAsync(sequence); // Nothing changed.
+        sequence = await _client.SaveSequenceAsync(sequence with { Steps = [install, script with { Script = "one\n2\nthree\nfour" }] });
+
+        // It's in use, so it can't be removed.
+        Assert.Contains("The sequence S", (await Assert.ThrowsAsync<ServerException>(() => _client.DeletePackageAsync(package.Id))).Message);
+        var schedule = await _client.AddScheduleAsync(new(sequence.Id, ["PC-1"], false, DateTimeOffset.Now.AddDays(1), 0, ItemKind.Sequence));
+        Assert.Equal((ItemKind.Sequence, "S"), (schedule.Kind, schedule.Name));
+        await Assert.ThrowsAsync<ServerException>(() => _client.DeleteSequenceAsync(sequence.Id));
+        await _client.RemoveScheduleAsync(schedule.Id);
+        await _client.DeleteSequenceAsync(sequence.Id);
+        await _client.DeletePackageAsync(package.Id);
+
+        var changes = (await _client.GetChangesAsync()).Where(c => c.Subject == "S").Select(c => c.Description).Reverse().ToArray();
+        Assert.Equal(5, changes.Length);
+        Assert.Equal("Added, with 2 steps\n\nPrepare\n+ one\n+ two\n+ three\n\nInstall App", changes[0]);
+        Assert.Equal("Changed step \"Prepare\"; Changed the order\n\nPrepare\n- two\n+ 2\n+ four\n\nNew order: Install App, Prepare", changes[1]);
+        Assert.StartsWith("Removed\n\nInstall App\n\nPrepare\n- one", changes[4]);
+    }
+
+    [Fact]
+    public async Task ShowsHowFarASequenceGotWhenTheServerStopped()
+    {
+        await StopAsync();
+        var store = new Store(_data.Database);
+        store.SetDeploymentProgress(store.StartDeployment(new Sequence(1, "S", []), "PC-1"), "Step 2 of 3, Install App");
+        await StartAsync();
+        var entry = Assert.Single(await _client.GetHistoryAsync());
+        Assert.Equal(DeploymentStatus.Unknown, entry.Result.Status);
+        Assert.EndsWith("later steps didn't run: Step 2 of 3, Install App", entry.Result.Message);
     }
 
     [Fact]

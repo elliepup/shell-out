@@ -78,7 +78,7 @@ public sealed class BatchDeployerTests : IDisposable
             DeployResult.FromInstaller(request, new() { ExitCode = code }, "a.log")), "PC-1");
 
         var entry = Assert.Single(_store.GetHistory());
-        Assert.Equal(("7-Zip", "PC-1"), (entry.PackageName, entry.Computer));
+        Assert.Equal(("7-Zip", "PC-1"), (entry.Name, entry.Computer));
         Assert.Equal((expected, code, "a.log"), (entry.Result.Status, entry.Result.ExitCode, entry.Result.LogPath));
         Assert.True(entry.FinishedAt >= entry.StartedAt);
     }

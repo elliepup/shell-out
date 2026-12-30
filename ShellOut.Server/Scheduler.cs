@@ -22,15 +22,14 @@ public sealed class Scheduler(Store store, Runs runs, ReachableFunction isReacha
 
     public Schedule Add(ScheduleRequest request, string user)
     {
-        var package = store.GetPackages().Find(p => p.Id == request.PackageId)
-            ?? throw new ServerException("That package was removed.");
+        var item = runs.FindItem(request.Kind, request.ItemId);
         var computers = BatchDeployer.ParseComputers(string.Join('\n', request.Computers));
         if (computers.Length == 0) throw new ServerException("Enter at least one computer.");
         if (request.StartAt < time.GetUtcNow()) throw new ServerException("Choose a time in the future.");
         if (request.RetryMinutes < 0) throw new ServerException("Choose how long to keep trying.");
-        var schedule = store.AddSchedule(new(0, package.Id, package.Name, computers, request.Force, request.StartAt,
-            request.RetryMinutes, user, request.StartAt));
-        store.AddChange(user, package.Name, $"Scheduled for {Describe(schedule)}");
+        var schedule = store.AddSchedule(new(0, item.Id, item.Name, computers, request.Force, request.StartAt,
+            request.RetryMinutes, user, request.StartAt, Kind: item.Kind));
+        store.AddChange(user, item.Name, $"Scheduled for {Describe(schedule)}");
         Changed();
         return schedule;
     }
@@ -39,7 +38,7 @@ public sealed class Scheduler(Store store, Runs runs, ReachableFunction isReacha
     {
         if (store.GetSchedules().Find(s => s.Id == id) is not { } schedule) return;
         store.DeleteSchedule(id);
-        store.AddChange(user, schedule.PackageName, $"Removed the schedule for {Describe(schedule)}");
+        store.AddChange(user, schedule.Name, $"Removed the schedule for {Describe(schedule)}");
         if (_active.TryGetValue(id, out var runId) && runId is { } run) runs.Cancel(run);
         Changed();
     }
@@ -86,7 +85,7 @@ public sealed class Scheduler(Store store, Runs runs, ReachableFunction isReacha
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "The scheduled deployment of {Package} failed", schedule.PackageName);
+            logger.LogError(ex, "The scheduled deployment of {Name} failed", schedule.Name);
             End(schedule, $"Something went wrong: {ex.Message}");
         }
         finally
@@ -114,7 +113,7 @@ public sealed class Scheduler(Store store, Runs runs, ReachableFunction isReacha
         else
         {
             // Test PCs before starting, so the history doesn't fill up with failures.
-            computers = [.. computers.Where(c => !store.HasSucceededSince(schedule.PackageName, c, schedule.StartAt))];
+            computers = [.. computers.Where(c => !store.HasSucceededSince(schedule.Name, c, schedule.StartAt, schedule.Kind))];
             var reachable = await Task.WhenAll(computers.Select(c => isReachable(c, stopping)));
             offline = [.. computers.Where((_, i) => !reachable[i])];
             computers = [.. computers.Where((_, i) => reachable[i])];
@@ -125,7 +124,7 @@ public sealed class Scheduler(Store store, Runs runs, ReachableFunction isReacha
             if (!store.UpdateSchedule(schedule with { State = ScheduleState.Running })) return; // Just removed.
             Changed();
             var (run, wasCancelled) = await runs.RunToEndAsync(
-                new(schedule.PackageId, computers, schedule.Force), schedule.CreatedBy, id => _active[schedule.Id] = id);
+                new(schedule.ItemId, computers, schedule.Force, schedule.Kind), schedule.CreatedBy, id => _active[schedule.Id] = id);
             if (stopping.IsCancellationRequested) return; // Marked as interrupted when the server next starts.
             if (wasCancelled)
             {

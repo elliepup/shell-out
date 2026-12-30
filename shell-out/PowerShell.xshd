@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<!-- Colors are set in ScriptEditor, so they can follow the theme. -->
+<SyntaxDefinition name="PowerShell" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+  <Color name="Comment" />
+  <Color name="String" />
+  <Color name="Variable" />
+  <Color name="Command" />
+  <Color name="Keyword" />
+  <Color name="Parameter" />
+  <Color name="Number" />
+  <RuleSet name="InString">
+    <Span><Begin>`</Begin><End>.</End></Span>
+    <Rule color="Variable">\$(\{[^}]+\}|[\w:]+)</Rule>
+  </RuleSet>
+  <RuleSet ignoreCase="true">
+    <Span color="Comment" multiline="true"><Begin>&lt;\#</Begin><End>\#&gt;</End></Span>
+    <Span color="Comment"><Begin>(?&lt;![\w`$])\#</Begin></Span>
+    <Span color="String" multiline="true" ruleSet="InString"><Begin>@"\s*$</Begin><End>^"@</End></Span>
+    <Span color="String" multiline="true"><Begin>@'\s*$</Begin><End>^'@</End></Span>
+    <Span color="String" multiline="true" ruleSet="InString"><Begin>"</Begin><End>"</End></Span>
+    <Span color="String" multiline="true"><Begin>'</Begin><End>'</End></Span>
+    <Rule color="Variable">[$@](\{[^}]+\}|[\w:]+|[?^$])</Rule>
+    <Rule color="Keyword">(?&lt;![\w$.-])(begin|break|catch|class|continue|data|do|dynamicparam|else|elseif|end|enum|exit|filter|finally|for|foreach|from|function|if|in|param|process|return|switch|throw|trap|try|until|using|while)(?![\w-])</Rule>
+    <Rule color="Command">(?&lt;![\w$.-])[a-z]+-[a-z][a-z0-9]+(?![\w-])</Rule>
+    <Rule color="Keyword">(?&lt;!\w)\[[\w.]+(\[\])?\]</Rule>
+    <Rule color="Parameter">(?&lt;![\w)\]}"'])-[a-z]\w*</Rule>
+    <Rule color="Number">(?&lt;![\w.])(0x[0-9a-f]+|\d+(\.\d+)?)(kb|mb|gb|tb)?(?![\w.])</Rule>
+  </RuleSet>
+</SyntaxDefinition>
