@@ -1,0 +1,37 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <!-- Never change the upgrade code, or new versions would install beside old ones. -->
+  <Package Name="Shell Out" Manufacturer="Nicholas Tabb" Version="$(Version)" UpgradeCode="0B6C0C0B-6B0B-4C39-9E0F-6D6E0B7F2A11" Scope="perMachine">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of Shell Out is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
+    <!-- Replaces every file, whatever its version, so versions never get mixed. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+    <!-- Windows wants a shortcut's icon to be named like the program. -->
+    <Icon Id="Logo.exe" SourceFile="$(Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="Logo.exe" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Shell Out" />
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <ComponentGroupRef Id="Program" />
+    </Feature>
+
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(License)" />
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
+      <Component>
+        <File Id="AppExe" Source="$(Files)\shell-out.exe" KeyPath="yes">
+          <Shortcut Name="Shell Out" Directory="ProgramMenuFolder" WorkingDirectory="INSTALLFOLDER" Icon="Logo.exe" Advertise="yes" />
+        </File>
+      </Component>
+      <Files Include="$(Files)\**">
+        <Exclude Files="$(Files)\shell-out.exe" />
+      </Files>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

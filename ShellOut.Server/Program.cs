@@ -29,6 +29,13 @@ try
         case ["install", "--from", var folder]:
             ServiceSetup.Install(new(Path.GetFullPath(folder)));
             return 0;
+        // The MSI runs these two as SYSTEM.
+        case ["msi-install", var account]:
+            ServiceSetup.InstallFromMsi(account);
+            return 0;
+        case ["msi-uninstall"]:
+            ServiceSetup.UninstallFromMsi();
+            return 0;
         case ["allow", var account]:
             ServiceSetup.Allow(account);
             return 0;

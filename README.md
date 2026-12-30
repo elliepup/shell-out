@@ -5,22 +5,32 @@ Deploys MSI and EXE installers to Windows PCs, and keeps packages up to date usi
 - **ShellOut.Server** does the work, as a Windows service. Deployments keep running when nobody is signed in.
 - **shell-out** is the app, which connects to a server on the same PC or another one.
 
-## Set up the server
+## Install
 
-In a terminal opened with **Run as administrator**:
+Download both installers from the latest [release](../../releases):
 
-```
-dotnet build ShellOut.Server -c Release
-ShellOut.Server\bin\Release\net10.0-windows\ShellOut.Server.exe install
-```
+- **ShellOut-Server** goes on the PC that deploys. That can be your own PC, or a server that's always on.
+- **ShellOut-App** goes on each PC you want to use it from.
 
-This also copies over any packages and history from before there was a server. Run the same commands to update it.
+They don't need .NET. To update, run the newer installers. Update both, because an older app can't use a newer server.
+Updating stops deployments that are running, and keeps the service's account, settings, packages, and history.
 
-Then choose the account that deployments use. In **Services**, open **Shell Out Server > Properties > Log On**, enter
-an account with local admin rights on the PCs you deploy to, and restart the service.
+On a new server, there are two more things to do:
 
-The account that ran `install` can use the app. To let someone else use it, run `ShellOut.Server.exe allow DOMAIN\name`
-and restart the service. **Anyone you allow can run software as SYSTEM on every PC the server can manage.**
+1. **Choose the account that deployments use.** In **Services**, open **Shell Out Server > Properties > Log On** and enter an
+   account with local admin rights on the PCs you deploy to.
+2. **Choose who can use it.** In a terminal opened with **Run as administrator**:
+
+   ```
+   cd "C:\Program Files\Shell Out Server"
+   .\ShellOut.Server.exe allow "DOMAIN\Shell Out Admins"
+   ```
+
+Then restart the service. **Anyone you allow can run software as SYSTEM on every PC the server can manage.** A new group
+membership only counts after signing out and in again.
+
+Both can be installed silently: `msiexec /i ShellOut-Server-1.0.0.msi /qn ALLOW="DOMAIN\Shell Out Admins"`. If setup
+fails, add `/l*v install.log` to see why.
 
 ## Run several steps
 
@@ -64,28 +74,39 @@ History and Changes search everything the server has recorded, not only what's l
 
 ## Use a server on another PC
 
-Both PCs need to be in the same domain. On your PC, make a copy of the server that doesn't need .NET installed:
+Both PCs need to be in the same domain. Install the server there as above. Then, on the server, in a terminal opened with
+**Run as administrator**, let apps on other PCs connect:
 
 ```
-dotnet publish ShellOut.Server -c Release -r win-x64 --self-contained -o publish
+cd "C:\Program Files\Shell Out Server"
+.\ShellOut.Server.exe remote on
 ```
 
-Copy the `publish` folder to the server. If you already use Shell Out on your own PC, run `ShellOut.Server.exe uninstall`
-there first, so scheduled deployments don't run twice. That keeps its data. Then, on the server, in a terminal opened
-with **Run as administrator**:
+Restart the service. In the app, choose the server at the bottom left and enter the server's name.
+
+### Move from your own PC
+
+To bring your packages and history along, remove **Shell Out Server** from your PC first, so scheduled deployments don't run
+twice. That keeps its data. Then copy the data to the server **before** installing there, in a terminal opened with **Run as
+administrator**:
 
 ```
-ShellOut.Server.exe install --from \\YOUR-PC\C$\ProgramData\ShellOut
-ShellOut.Server.exe allow "DOMAIN\Shell Out Admins"
-ShellOut.Server.exe remote on
+robocopy \\YOUR-PC\C$\ProgramData\ShellOut C:\ProgramData\ShellOut /E
 ```
-
-Leave out `--from` to start fresh. Choose the service's account as above, then restart the service. In the app, choose
-the server at the bottom left and enter the server's name.
 
 Connections use Windows file sharing (TCP 445) and Kerberos, and the server refuses NTLM. They're signed, so they can't
 be changed on the way, but only encrypted if file sharing on the server is set to encrypt.
 
-## Try it without installing
+## Build it
 
-Run `ShellOut.Server.exe` by itself. It works just for you, until you close it.
+`dotnet test ShellOut.Tests` runs the tests, and `Installer\Build.ps1 -Version 1.0.0` builds the installers into `artifacts`.
+To try the server without installing it, run `ShellOut.Server.exe` by itself. It works just for you, until you close it.
+
+To release a version, tag main. GitHub tests it, builds the installers, and publishes them:
+
+```
+git switch main
+git pull
+git tag v1.0.0
+git push origin v1.0.0
+```
