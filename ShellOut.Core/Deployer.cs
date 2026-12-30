@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.RegularExpressions;
 
 namespace ShellOut.Core;
@@ -33,7 +35,7 @@ public static partial class Deployer
         var msi = InstallerType.IsMsi(request.InstallerPath) ? ReadMsi(request.InstallerPath) : null;
 
         var jobName = $"ShellOut-{Guid.NewGuid():N}";
-        // ADMIN$ is the Windows folder, where only administrators can write.
+        // ADMIN$ is the Windows folder.
         var folder = $@"\\{computer}\ADMIN$\{jobName}";
         var folderCreated = false;
         var installerStarted = false;
@@ -44,7 +46,7 @@ public static partial class Deployer
             progress?.Report(new(DeployStage.Connect));
             await CheckReachableAsync(computer, cancel);
             Attempt(() => RemoteService.CheckAccess(computer), $"Couldn't manage services on {computer}");
-            Attempt(() => Directory.CreateDirectory(folder), $"Couldn't open the ADMIN$ share on {computer}");
+            Attempt(() => CreateFolderSecurity().CreateDirectory(folder), $"Couldn't open the ADMIN$ share on {computer}");
             folderCreated = true;
 
             // Check first, so large installers aren't copied to PCs that don't need them.
@@ -160,6 +162,20 @@ public static partial class Deployer
                 $"{computer} didn't respond. It may be off, or its firewall may block file sharing (TCP 445).", ex)
                 { IsOffline = true };
         }
+    }
+
+    /// <summary>
+    /// Only for administrators and SYSTEM. Folders in the Windows folder can normally be read by every user of the PC,
+    /// and this one holds the installer's options and log.
+    /// </summary>
+    internal static DirectorySecurity CreateFolderSecurity()
+    {
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        foreach (var account in new[] { WellKnownSidType.BuiltinAdministratorsSid, WellKnownSidType.LocalSystemSid })
+            security.AddAccessRule(new(new SecurityIdentifier(account, null), FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        return security;
     }
 
     private static void CheckFreeSpace(string computer, string installerPath)

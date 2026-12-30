@@ -64,6 +64,9 @@ public sealed class ServerClient(string computer = "", string pipeName = ServerA
     public Task<HistoryEntry[]> GetHistoryAsync(CancellationToken cancel = default) =>
         SendAsync<HistoryEntry[]>(HttpMethod.Get, "history", null, cancel);
 
+    public Task<Change[]> GetChangesAsync(CancellationToken cancel = default) =>
+        SendAsync<Change[]>(HttpMethod.Get, "changes", null, cancel);
+
     public Task<string> GetLogAsync(string path) =>
         SendAsync<string>(HttpMethod.Get, $"logs?path={Uri.EscapeDataString(path)}", null, default);
 

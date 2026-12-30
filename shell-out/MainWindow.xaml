@@ -307,6 +307,26 @@
                 </ListView>
             </DockPanel>
         </TabItem>
+
+        <TabItem Header="Changes">
+            <DockPanel Margin="8,16,8,8">
+                <!-- Fixed height, so the list doesn't move. Scrolls because a change can be long. -->
+                <ScrollViewer Height="72" Margin="0,12,0,0" DockPanel.Dock="Bottom" VerticalScrollBarVisibility="Auto">
+                    <TextBlock Margin="0" Style="{StaticResource Hint}" Text="{Binding SelectedItem.Description, ElementName=ChangeList}" />
+                </ScrollViewer>
+                <ListView x:Name="ChangeList" AutomationProperties.Name="Changes to packages and schedules"
+                          ItemsSource="{Binding Changes}" SelectionMode="Single">
+                    <ListView.View>
+                        <GridView>
+                            <GridViewColumn Width="170" DisplayMemberBinding="{Binding At}" Header="When" />
+                            <GridViewColumn Width="190" DisplayMemberBinding="{Binding Account}" Header="Who" />
+                            <GridViewColumn Width="190" DisplayMemberBinding="{Binding Subject}" Header="Package" />
+                            <GridViewColumn Width="340" DisplayMemberBinding="{Binding Description}" Header="Change" />
+                        </GridView>
+                    </ListView.View>
+                </ListView>
+            </DockPanel>
+        </TabItem>
     </TabControl>
     <!-- Beside the tabs, and still there when disconnected. -->
     <Button Margin="0,6,40,0" HorizontalAlignment="Right" VerticalAlignment="Top" Click="OnChooseServer"

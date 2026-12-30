@@ -303,6 +303,57 @@ public sealed class ServerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task RecordsWhoChangedWhat()
+    {
+        var package = await AddPackageAsync();
+        await _client.SavePackageAsync(package); // Nothing changed, so nothing to record.
+        await _client.SavePackageAsync(package with
+        {
+            Arguments = "/evil", Checks = [new() { Path = @"C:\a.exe" }], Web = new("https://example.com", "Version", "x64")
+        });
+        var schedule = await _client.AddScheduleAsync(new(package.Id, ["PC-1"], false, DateTimeOffset.Now.AddDays(1), 0));
+        await _client.RemoveScheduleAsync(schedule.Id);
+        await _client.RemoveScheduleAsync(schedule.Id);
+        await _client.DeletePackageAsync(package.Id);
+        await Assert.ThrowsAsync<ServerException>(() => _client.SavePackageAsync(package));
+
+        var changes = await _client.GetChangesAsync();
+        Assert.All(changes, c => Assert.Equal((WindowsIdentity.GetCurrent().Name, "App"), (c.Account, c.Subject)));
+        Assert.Collection(changes.Select(c => c.Description).Reverse(),
+            c => Assert.StartsWith("Added", c),
+            c =>
+            {
+                Assert.Contains("Options: (blank) \u2192 /evil", c);
+                Assert.Contains(@"C:\a.exe exists", c);
+                Assert.Contains("example.com", c);
+                Assert.DoesNotContain("Installer:", c);
+            },
+            c => Assert.Contains("PC-1", c),
+            c => Assert.StartsWith("Removed the schedule", c),
+            c => Assert.Equal("Removed", c));
+    }
+
+    [Fact]
+    public void OrdinaryUsersCannotReadDeploymentFiles()
+    {
+        // The same kind of parent as the Windows folder: everyone can read what's inside.
+        var parent = Directory.CreateDirectory(Path.Combine(_folder.FullName, "windows"));
+        var open = parent.GetAccessControl();
+        open.AddAccessRule(new(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.ReadAndExecute,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        parent.SetAccessControl(open);
+
+        var folder = Deployer.CreateFolderSecurity().CreateDirectory(Path.Combine(parent.FullName, "job"));
+        Assert.Equal(["S-1-5-18", "S-1-5-32-544"], folder.GetAccessControl()
+            .GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
+            .Select(r => r.IdentityReference.Value).Order(StringComparer.Ordinal));
+        // We made it, so we can let ourselves back in to clean up.
+        var mine = new DirectorySecurity();
+        mine.AddAccessRule(new(WindowsIdentity.GetCurrent().User!, FileSystemRights.FullControl, AccessControlType.Allow));
+        folder.SetAccessControl(mine);
+    }
+
+    [Fact]
     public void RemoteAccessKeepsTheSameAccounts()
     {
         var group = new SecurityIdentifier("S-1-5-21-1-2-3-1234");

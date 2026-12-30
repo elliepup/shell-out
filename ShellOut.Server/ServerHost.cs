@@ -78,17 +78,24 @@ public static class ServerHost
             scheduler.Revision, catalog.DownloadedAt, updates.IsChecking, updates.Error, runs.Get(run)));
 
         api.MapGet("/packages", updates.GetPackages);
-        api.MapPost("/packages", (Package package) =>
+        api.MapPost("/packages", (Package package, HttpContext context) =>
         {
-            var saved = store.SavePackage(Validate(package, catalog, account));
+            package = Validate(package, catalog, account);
+            var before = package.Id == 0 ? null : store.GetPackages().Find(p => p.Id == package.Id)
+                ?? throw new ServerException("Someone removed that package.");
+            var saved = store.SavePackage(package);
+            if (PackageChanges.Describe(before, saved) is { Length: > 0 } change)
+                store.AddChange(GetUser(context), before?.Name ?? saved.Name, change);
             updates.PackageChanged(saved.Id);
             return saved;
         });
-        api.MapDelete("/packages/{id:long}", (long id) =>
+        api.MapDelete("/packages/{id:long}", (long id, HttpContext context) =>
         {
             if (store.GetSchedules().Any(s => s.PackageId == id && s.State != ScheduleState.Ended))
                 throw new ServerException("This package has a scheduled deployment. Remove that first, on the Scheduled tab.");
+            if (store.GetPackages().Find(p => p.Id == id) is not { } package) return Results.NoContent();
             store.DeletePackage(id);
+            store.AddChange(GetUser(context), package.Name, "Removed");
             updates.PackageChanged(id);
             return Results.NoContent();
         });
@@ -96,6 +103,7 @@ public static class ServerHost
             Results.Json(await SaveUploadAsync(data, name, request.Body, cancel), ServerApi.Json));
 
         api.MapGet("/history", () => store.GetHistory());
+        api.MapGet("/changes", () => store.GetChanges());
         api.MapGet("/logs", async (string path, CancellationToken cancel) =>
         {
             var full = Path.GetFullPath(path);
@@ -120,9 +128,9 @@ public static class ServerHost
 
         api.MapGet("/schedules", () => store.GetSchedules());
         api.MapPost("/schedules", (ScheduleRequest request, HttpContext context) => scheduler.Add(request, GetUser(context)));
-        api.MapDelete("/schedules/{id:long}", (long id) =>
+        api.MapDelete("/schedules/{id:long}", (long id, HttpContext context) =>
         {
-            scheduler.Remove(id);
+            scheduler.Remove(id, GetUser(context));
             return Results.NoContent();
         });
 
