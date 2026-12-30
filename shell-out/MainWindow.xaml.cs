@@ -39,6 +39,30 @@ public partial class MainWindow : Window
 
     private async void OnDeploy(object sender, RoutedEventArgs e) => await TryAsync(_model.DeployAsync);
 
+    private async void OnSchedule(object sender, RoutedEventArgs e)
+    {
+        if (!_model.CanSchedule) return;
+        var dialog = new ScheduleWindow(_model.SelectedPackage!, BatchDeployer.ParseComputers(_model.Computers), _model.Force,
+            _model.Server) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        await _model.RefreshAsync();
+        Tabs.SelectedItem = ScheduledTab; // Shows that it worked.
+    }
+
+    private async void OnRemoveSchedule(object sender, RoutedEventArgs e)
+    {
+        if (_model.SelectedSchedule is not { Schedule: var schedule }) return;
+        var question = schedule.State switch
+        {
+            ScheduleState.Ended => null, // Nothing to lose.
+            ScheduleState.Running => $"{schedule.PackageName} is being deployed now. Cancel it?",
+            _ => $"Remove the scheduled deployment of {schedule.PackageName}?"
+        };
+        if (question is null || MessageBox.Show(this, question, Title, MessageBoxButton.YesNo, MessageBoxImage.Question,
+                MessageBoxResult.No) == MessageBoxResult.Yes)
+            await TryAsync(() => _model.RemoveScheduleAsync(schedule));
+    }
+
     private async void OnRetry(object sender, RoutedEventArgs e) => await TryAsync(_model.RetryAsync);
 
     private async void OnCancel(object sender, RoutedEventArgs e) => await TryAsync(_model.CancelAsync);

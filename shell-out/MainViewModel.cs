@@ -109,14 +109,44 @@ public sealed class HistoryRow(HistoryEntry entry)
     };
 }
 
+/// <summary>A scheduled deployment, worded for display.</summary>
+public sealed class ScheduleRow(Schedule schedule)
+{
+    public Schedule Schedule { get; } = schedule;
+    public string Starts { get; } = $"{schedule.StartAt.LocalDateTime:ddd} {schedule.StartAt.LocalDateTime:g}";
+    public string PackageName { get; } = schedule.PackageName;
+    public string Computers { get; } = schedule.Computers.Length == 1 ? schedule.Computers[0] : $"{schedule.Computers.Length} PCs";
+    public string CreatedBy { get; } = schedule.CreatedBy;
+
+    public string Status { get; } = schedule.State switch
+    {
+        ScheduleState.Waiting => "Scheduled",
+        ScheduleState.Running => "Deploying now",
+        ScheduleState.Retrying => "Waiting for PCs",
+        _ => "Needs attention"
+    };
+
+    public string Detail { get; } = string.Join(" ", new[]
+    {
+        schedule.Note,
+        schedule.State == ScheduleState.Retrying
+            ? $"Off so far. Trying again at {schedule.NextAt.LocalDateTime:t}, and giving up on "
+              + $"{schedule.StartAt.AddMinutes(schedule.RetryMinutes).LocalDateTime:dddd} at "
+              + $"{schedule.StartAt.AddMinutes(schedule.RetryMinutes).LocalDateTime:t}:"
+            : "",
+        string.Join(", ", schedule.Computers)
+    }.Where(t => t != ""));
+}
+
 /// <summary>Shows what the server is doing and passes on requests. The server does all the work.</summary>
 public sealed class MainViewModel(ServerClient server) : Observable
 {
     // One refresh at a time, so an older answer can't replace a newer one.
     private readonly SemaphoreSlim _refreshing = new(1);
     private PackageRow? _selectedRow;
+    private ScheduleRow? _selectedSchedule;
     private long? _runId;
-    private long _packagesRevision, _historyRevision;
+    private long _packagesRevision, _historyRevision, _schedulesRevision;
     private string _computers = "", _summary = "", _updateMessage = "", _connectionMessage = "Connecting…", _accountMessage = "";
     private bool _isConnected, _isStarting, _isRunning, _force, _isChecking;
 
@@ -124,6 +154,10 @@ public sealed class MainViewModel(ServerClient server) : Observable
     public ObservableCollection<PackageRow> Packages { get; } = [];
     public ObservableCollection<TargetRow> Targets { get; } = [];
     public ObservableCollection<HistoryRow> History { get; } = [];
+    public ObservableCollection<ScheduleRow> Schedules { get; } = [];
+
+    /// <summary>Shows on every tab how many there are.</summary>
+    public string SchedulesLabel => Schedules.Count == 0 ? "Scheduled" : $"Scheduled ({Schedules.Count})";
 
     public bool IsConnected { get => _isConnected; private set => Set(ref _isConnected, value); }
     public string ConnectionMessage { get => _connectionMessage; private set => Set(ref _connectionMessage, value); }
@@ -134,8 +168,10 @@ public sealed class MainViewModel(ServerClient server) : Observable
     public PackageRow? SelectedRow
     {
         get => _selectedRow;
-        set { Set(ref _selectedRow, value); Notify(nameof(HasPackage)); Notify(nameof(CanDeploy)); }
+        set { Set(ref _selectedRow, value); Notify(nameof(HasPackage)); Notify(nameof(CanDeploy)); Notify(nameof(CanSchedule)); }
     }
+
+    public ScheduleRow? SelectedSchedule { get => _selectedSchedule; set => Set(ref _selectedSchedule, value); }
 
     public Package? SelectedPackage => SelectedRow?.Package;
 
@@ -145,7 +181,7 @@ public sealed class MainViewModel(ServerClient server) : Observable
     public string Computers
     {
         get => _computers;
-        set { Set(ref _computers, value); Notify(nameof(CanDeploy)); Notify(nameof(DeployLabel)); }
+        set { Set(ref _computers, value); Notify(nameof(CanDeploy)); Notify(nameof(CanSchedule)); Notify(nameof(DeployLabel)); }
     }
 
     /// <summary>Reinstall on PCs that already have the package.</summary>
@@ -164,7 +200,8 @@ public sealed class MainViewModel(ServerClient server) : Observable
 
     public bool IsIdle => !IsRunning && !IsStarting;
     public bool HasPackage => SelectedPackage is not null;
-    public bool CanDeploy => IsIdle && HasPackage && BatchDeployer.ParseComputers(Computers).Length > 0;
+    public bool CanDeploy => IsIdle && CanSchedule;
+    public bool CanSchedule => HasPackage && BatchDeployer.ParseComputers(Computers).Length > 0;
 
     /// <summary>Leaves out PCs with an unknown result, because their installer may still be running.</summary>
     public bool CanRetry => IsIdle && Targets.Any(t => t.State == TargetState.Failure);
@@ -206,6 +243,16 @@ public sealed class MainViewModel(ServerClient server) : Observable
                 foreach (var entry in history) History.Add(new(entry));
                 _historyRevision = state.HistoryRevision;
             }
+            if (state.SchedulesRevision != _schedulesRevision)
+            {
+                var schedules = await server.GetSchedulesAsync();
+                var selected = SelectedSchedule?.Schedule.Id;
+                Schedules.Clear();
+                foreach (var schedule in schedules) Schedules.Add(new(schedule));
+                SelectedSchedule = Schedules.FirstOrDefault(s => s.Schedule.Id == selected) ?? Schedules.FirstOrDefault();
+                Notify(nameof(SchedulesLabel));
+                _schedulesRevision = state.SchedulesRevision;
+            }
             CanCheckUpdates = !state.IsCheckingUpdates;
             UpdateMessage = state.IsCheckingUpdates ? "Checking for updates…"
                 : state.UpdateError ?? (state.UpdatesCheckedAt is { } checkedAt
@@ -237,6 +284,12 @@ public sealed class MainViewModel(ServerClient server) : Observable
     public async Task DeletePackageAsync(Package package)
     {
         await server.DeletePackageAsync(package.Id);
+        await RefreshAsync();
+    }
+
+    public async Task RemoveScheduleAsync(Schedule schedule)
+    {
+        await server.RemoveScheduleAsync(schedule.Id);
         await RefreshAsync();
     }
 

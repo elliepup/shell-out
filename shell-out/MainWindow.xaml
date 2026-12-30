@@ -180,6 +180,8 @@
                             <Button Margin="0,0,8,0" Click="OnCancel" Content="Cancel"
                                     Style="{StaticResource PressableButton}"
                                     Visibility="{Binding IsRunning, Converter={StaticResource VisibleIfTrue}}" />
+                            <Button Margin="0,0,8,0" Click="OnSchedule" Content="Sc_hedule…" IsEnabled="{Binding CanSchedule}"
+                                    Style="{StaticResource PressableButton}" />
                             <Button Click="OnDeploy" Content="{Binding DeployLabel}" IsEnabled="{Binding CanDeploy}"
                                     Style="{StaticResource PrimaryButton}" />
                         </StackPanel>
@@ -231,6 +233,44 @@
                     </Border>
                 </Grid>
             </Grid>
+        </TabItem>
+
+        <TabItem x:Name="ScheduledTab" Header="{Binding SchedulesLabel}">
+            <DockPanel Margin="8,16,8,8">
+                <Grid MinHeight="52" Margin="0,12,0,0" DockPanel.Dock="Bottom">
+                    <TextBlock Margin="0,0,120,0" VerticalAlignment="Center" Style="{StaticResource Hint}"
+                               Text="{Binding SelectedSchedule.Detail}" />
+                    <Button HorizontalAlignment="Right" VerticalAlignment="Center" Click="OnRemoveSchedule" Content="_Remove…"
+                            IsEnabled="{Binding HasItems, ElementName=ScheduleList}" Style="{StaticResource PressableButton}" />
+                </Grid>
+                <Grid>
+                    <ListView x:Name="ScheduleList" AutomationProperties.Name="Scheduled deployments" ItemsSource="{Binding Schedules}"
+                              SelectedItem="{Binding SelectedSchedule}" SelectionMode="Single">
+                        <ListView.View>
+                            <GridView>
+                                <GridViewColumn Width="200" DisplayMemberBinding="{Binding Starts}" Header="Starts" />
+                                <GridViewColumn Width="210" DisplayMemberBinding="{Binding PackageName}" Header="Package" />
+                                <GridViewColumn Width="130" DisplayMemberBinding="{Binding Computers}" Header="Computers" />
+                                <GridViewColumn Width="140" DisplayMemberBinding="{Binding Status}" Header="Status" />
+                                <GridViewColumn Width="190" DisplayMemberBinding="{Binding CreatedBy}" Header="Created by" />
+                            </GridView>
+                        </ListView.View>
+                    </ListView>
+                    <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"
+                               Text="Nothing is scheduled. Finished deployments move to History.">
+                        <TextBlock.Style>
+                            <Style BasedOn="{StaticResource Hint}" TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Schedules.Count}" Value="0">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+            </DockPanel>
         </TabItem>
 
         <TabItem Header="History">

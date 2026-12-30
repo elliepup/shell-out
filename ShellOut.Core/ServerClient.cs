@@ -66,6 +66,15 @@ public sealed class ServerClient(string pipeName = ServerApi.PipeName) : IDispos
 
     public Task CancelRunAsync(long id) => SendAsync(HttpMethod.Post, $"runs/{id}/cancel");
 
+    public Task<Schedule[]> GetSchedulesAsync(CancellationToken cancel = default) =>
+        SendAsync<Schedule[]>(HttpMethod.Get, "schedules", null, cancel);
+
+    public Task<Schedule> AddScheduleAsync(ScheduleRequest request) =>
+        SendAsync<Schedule>(HttpMethod.Post, "schedules", request, default);
+
+    /// <summary>Also cancels the deployment if it has started.</summary>
+    public Task RemoveScheduleAsync(long id) => SendAsync(HttpMethod.Delete, $"schedules/{id}");
+
     /// <summary>Starts a check. Its progress and result are in the server's state.</summary>
     public Task CheckForUpdatesAsync() => SendAsync(HttpMethod.Post, "updates");
 

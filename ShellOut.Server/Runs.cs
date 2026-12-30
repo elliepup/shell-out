@@ -21,7 +21,19 @@ public sealed class Runs(Store store, BatchDeployer deployer) : IHostedService
         lock (_lock) return (id is null ? _runs.LastOrDefault() : _runs.Find(r => r.Id == id))?.GetState();
     }
 
-    public RunState Start(RunRequest request, string user)
+    public RunState Start(RunRequest request, string user) => Begin(request, user).GetState();
+
+    /// <param name="started">Called with the deployment's ID.</param>
+    /// <returns>The results, and whether someone cancelled it.</returns>
+    public async Task<(RunState Run, bool WasCancelled)> RunToEndAsync(RunRequest request, string user, Action<long> started)
+    {
+        var run = Begin(request, user);
+        started(run.Id);
+        await run.Work;
+        return (run.GetState(), run.Token.IsCancellationRequested);
+    }
+
+    private Run Begin(RunRequest request, string user)
     {
         var package = FindPackage(request.PackageId);
         var computers = BatchDeployer.ParseComputers(string.Join('\n', request.Computers));
@@ -33,7 +45,7 @@ public sealed class Runs(Store store, BatchDeployer deployer) : IHostedService
             if (_runs.Count > MaxRemembered && _runs.Find(r => r.IsFinished) is { } oldest) _runs.Remove(oldest);
         }
         Begin(run, package, computers, user);
-        return run.GetState();
+        return run;
     }
 
     public void Retry(long id, string user)

@@ -30,6 +30,9 @@ public enum DeploymentStatus
 /// <param name="ExitCode">The installer's exit code, or null if it wasn't needed.</param>
 public sealed record DeployResult(DeploymentStatus Status, string Message, int? ExitCode = null, string? LogPath = null)
 {
+    /// <summary>The PC couldn't be reached, so it's worth trying again later.</summary>
+    public bool IsOffline { get; init; }
+
     /// <summary>Codes that installers commonly use for success. The last two mean a restart is needed.</summary>
     public static readonly int[] UsualSuccessCodes = [0, 3010, 1641];
 
@@ -95,4 +98,7 @@ public sealed class DeployException(string message, Exception? inner = null) : E
 {
     /// <summary>The installer was started, so the outcome on the PC is unknown.</summary>
     public bool MayStillBeRunning { get; init; }
+
+    /// <summary>The PC couldn't be reached at all.</summary>
+    public bool IsOffline { get; init; }
 }

@@ -23,7 +23,25 @@ public sealed record Package(long Id, string Name, string InstallerPath, string 
 public sealed record HistoryEntry(string PackageName, string Computer, DateTimeOffset StartedAt,
     DateTimeOffset? FinishedAt, DeployResult Result, string StartedBy);
 
-/// <summary>Saves packages and deployment history in a SQLite file. Safe to use from several threads.</summary>
+// Saved in the database by name, so don't rename these.
+public enum ScheduleState
+{
+    Waiting, Running,
+    /// <summary>Waiting for the remaining PCs to come online.</summary>
+    Retrying,
+    /// <summary>Didn't go as planned. Kept until someone removes it, so they see the note.</summary>
+    Ended
+}
+
+/// <summary>A deployment that starts by itself. It's deleted once it finishes normally.</summary>
+/// <param name="Computers">The PCs still to do.</param>
+/// <param name="NextAt">When to start, or when to try the remaining PCs again.</param>
+/// <param name="Note">What went wrong, if it has ended.</param>
+public sealed record Schedule(long Id, long PackageId, string PackageName, string[] Computers, bool Force,
+    DateTimeOffset StartAt, int RetryMinutes, string CreatedBy, DateTimeOffset NextAt,
+    ScheduleState State = ScheduleState.Waiting, string Note = "");
+
+/// <summary>Saves packages, schedules, and deployment history in a SQLite file. Safe to use from several threads.</summary>
 public sealed class Store
 {
     // SQLite allows one writer at a time and can fail, rather than wait, when several start together.
@@ -57,6 +75,18 @@ public sealed class Store
                 exit_code INTEGER,
                 message TEXT NOT NULL,
                 log_path TEXT);
+            CREATE TABLE IF NOT EXISTS schedules (
+                id INTEGER PRIMARY KEY,
+                package_id INTEGER NOT NULL,
+                package_name TEXT NOT NULL,
+                computers TEXT NOT NULL,
+                force INTEGER NOT NULL,
+                start_at TEXT NOT NULL,
+                retry_minutes INTEGER NOT NULL,
+                created_by TEXT NOT NULL,
+                next_at TEXT NOT NULL,
+                state TEXT NOT NULL,
+                note TEXT NOT NULL);
             """);
         // Columns added since the first version.
         AddColumn("packages", "checks", "[]");
@@ -156,9 +186,52 @@ public sealed class Store
     /// <summary>Call when the server starts, because nothing can still be running then.</summary>
     public void MarkInterrupted() => Execute("""
         UPDATE deployments SET finished_at = $now, status = $unknown,
-            message = 'Shell Out stopped before this finished, so its result is unknown.' WHERE status = $running
+            message = 'Shell Out stopped before this finished, so its result is unknown.' WHERE status = $running;
+        UPDATE schedules SET state = 'Ended', note = 'The server stopped partway through. See History for the PCs it got to.'
+            WHERE state = 'Running';
         """,
         ("$now", Now()), ("$unknown", nameof(DeploymentStatus.Unknown)), ("$running", nameof(DeploymentStatus.Running)));
+
+    /// <summary>Whether a PC already got the package, for example because someone deployed it by hand.</summary>
+    public bool HasSucceededSince(string packageName, string computer, DateTimeOffset since) => Query("""
+        SELECT started_at FROM deployments WHERE package_name = $name AND computer = $computer COLLATE NOCASE
+            AND status IN ('Succeeded', 'RebootRequired', 'AlreadyInstalled', 'Unconfirmed')
+        """,
+        r => r.GetDateTimeOffset(0), ("$name", packageName), ("$computer", computer)).Any(t => t >= since);
+
+    /// <summary>Soonest first.</summary>
+    public List<Schedule> GetSchedules() => [.. Query("""
+        SELECT id, package_id, package_name, computers, force, start_at, retry_minutes, created_by, next_at, state, note
+        FROM schedules
+        """,
+        r => new Schedule(r.GetInt64(0), r.GetInt64(1), r.GetString(2),
+            JsonSerializer.Deserialize<string[]>(r.GetString(3), Json) ?? [], r.GetBoolean(4), r.GetDateTimeOffset(5),
+            r.GetInt32(6), r.GetString(7), r.GetDateTimeOffset(8), Enum.Parse<ScheduleState>(r.GetString(9)), r.GetString(10)))
+        .OrderBy(s => s.NextAt)];
+
+    public Schedule AddSchedule(Schedule schedule) => schedule with
+    {
+        Id = Query("""
+            INSERT INTO schedules (package_id, package_name, computers, force, start_at, retry_minutes, created_by,
+                next_at, state, note)
+            VALUES ($package, $name, $computers, $force, $start, $retry, $by, $next, $state, $note) RETURNING id
+            """, r => r.GetInt64(0),
+            ("$package", schedule.PackageId), ("$name", schedule.PackageName),
+            ("$computers", JsonSerializer.Serialize(schedule.Computers, Json)), ("$force", schedule.Force),
+            ("$start", Format(schedule.StartAt)), ("$retry", schedule.RetryMinutes), ("$by", schedule.CreatedBy),
+            ("$next", Format(schedule.NextAt)), ("$state", schedule.State.ToString()), ("$note", schedule.Note))[0]
+    };
+
+    /// <summary>Saves how far a schedule has got.</summary>
+    /// <returns>False if it was removed in the meantime.</returns>
+    public bool UpdateSchedule(Schedule schedule) => Query("""
+        UPDATE schedules SET computers = $computers, next_at = $next, state = $state, note = $note
+        WHERE id = $id RETURNING id
+        """, r => r.GetInt64(0),
+        ("$computers", JsonSerializer.Serialize(schedule.Computers, Json)), ("$next", Format(schedule.NextAt)),
+        ("$state", schedule.State.ToString()), ("$note", schedule.Note), ("$id", schedule.Id)).Count > 0;
+
+    public void DeleteSchedule(long id) => Execute("DELETE FROM schedules WHERE id = $id", ("$id", id));
 
     internal List<string> GetLogPaths() =>
         Query("SELECT DISTINCT log_path FROM deployments WHERE log_path IS NOT NULL", r => r.GetString(0));
@@ -166,7 +239,9 @@ public sealed class Store
     internal void ReplaceLogPath(string from, string to) =>
         Execute("UPDATE deployments SET log_path = $to WHERE log_path = $from", ("$from", from), ("$to", to));
 
-    private static string Now() => DateTimeOffset.UtcNow.ToString("O");
+    private static string Now() => Format(DateTimeOffset.UtcNow);
+
+    private static string Format(DateTimeOffset time) => time.ToUniversalTime().ToString("O");
 
     private void Execute(string sql, params (string, object?)[] parameters)
     {

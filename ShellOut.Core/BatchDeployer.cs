@@ -95,7 +95,8 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, st
         }
         catch (DeployException ex)
         {
-            return new(ex.MayStillBeRunning ? DeploymentStatus.Unknown : DeploymentStatus.Failed, ex.Message);
+            return new(ex.MayStillBeRunning ? DeploymentStatus.Unknown : DeploymentStatus.Failed, ex.Message)
+                { IsOffline = ex.IsOffline };
         }
         catch (Exception ex)
         {
