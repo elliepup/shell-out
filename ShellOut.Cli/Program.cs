@@ -1,11 +1,12 @@
 using ShellOut.Core;
 
 const string usage = """
-    Installs an MSI on another PC.
+    Runs an MSI or EXE installer on another PC.
 
-    Usage: ShellOut.Cli <computer> <path-to-msi> [--args "<options>"] [--timeout <minutes>] [--force]
+    Usage: ShellOut.Cli <computer> <path-to-installer> [--args "<options>"] [--timeout <minutes>] [--force]
 
-    PCs that already have this version or a newer one are left alone, unless you use --force.
+    MSIs install silently. For an EXE, pass its silent option with --args, such as "/S".
+    PCs that already have the same MSI or a newer version are left alone, unless you use --force.
 
     Exits with the installer's own code, 0 if it wasn't needed, 1 if it never reported one,
     or 2 for incorrect usage.
@@ -26,6 +27,9 @@ if (!valid)
     Console.Error.WriteLine(usage);
     return 2;
 }
+
+if (extra == "" && !InstallerType.IsMsi(args[1]))
+    Console.Error.WriteLine("Warning: without a silent option, an EXE may wait forever for someone to click a button.");
 
 using var cancel = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>

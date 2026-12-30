@@ -60,6 +60,9 @@ public sealed class TargetRow(string computer) : Observable
         LogPath = result.LogPath;
     }
 
+    /// <summary>Clears the last result before trying again.</summary>
+    public void Reset() => (State, Detail, LogPath) = (TargetState.Waiting, "Waiting", null);
+
     public void Tick()
     {
         if (_installTime.IsRunning) Detail = $@"Installing {_installTime.Elapsed:m\:ss}";
@@ -100,7 +103,7 @@ public sealed class MainViewModel : Observable
     private readonly BatchDeployer _deployer;
     private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(1) };
     private CancellationTokenSource? _cancel;
-    private Package? _selectedPackage;
+    private Package? _selectedPackage, _lastPackage;
     private string _computers = "", _summary = "";
     private bool _isRunning, _force;
 
@@ -138,12 +141,15 @@ public sealed class MainViewModel : Observable
     public bool IsRunning
     {
         get => _isRunning;
-        private set { Set(ref _isRunning, value); Notify(nameof(IsIdle)); Notify(nameof(CanDeploy)); }
+        private set { Set(ref _isRunning, value); Notify(nameof(IsIdle)); Notify(nameof(CanDeploy)); Notify(nameof(CanRetry)); }
     }
 
     public bool IsIdle => !IsRunning;
     public bool HasPackage => SelectedPackage is not null;
     public bool CanDeploy => IsIdle && HasPackage && BatchDeployer.ParseComputers(Computers).Length > 0;
+
+    /// <summary>Leaves out PCs with an unknown result, because their installer may still be running.</summary>
+    public bool CanRetry => IsIdle && Targets.Any(t => t.State == TargetState.Failure);
 
     /// <summary>Shows how many PCs will be affected before you commit.</summary>
     public string DeployLabel => BatchDeployer.ParseComputers(Computers).Length switch
@@ -172,11 +178,24 @@ public sealed class MainViewModel : Observable
     public async Task DeployAsync()
     {
         if (!CanDeploy) return;
-        var package = SelectedPackage!;
-
         Targets.Clear();
         foreach (var computer in BatchDeployer.ParseComputers(Computers)) Targets.Add(new(computer));
-        var rows = Targets.ToDictionary(t => t.Computer);
+        await RunAsync(SelectedPackage!, [.. Targets]);
+    }
+
+    /// <summary>Tries the failed PCs again, using any changes made to the package since.</summary>
+    public async Task RetryAsync()
+    {
+        if (!CanRetry) return;
+        var package = Packages.FirstOrDefault(p => p.Id == _lastPackage!.Id) ?? _lastPackage!;
+        await RunAsync(package, [.. Targets.Where(t => t.State == TargetState.Failure)]);
+    }
+
+    private async Task RunAsync(Package package, TargetRow[] targets)
+    {
+        _lastPackage = package;
+        foreach (var target in targets) target.Reset();
+        var rows = targets.ToDictionary(t => t.Computer);
 
         IsRunning = true;
         UpdateSummary(package);
@@ -192,7 +211,7 @@ public sealed class MainViewModel : Observable
                 row.Show(update.Result);
                 UpdateSummary(package);
             });
-            await _deployer.RunAsync(package, [.. rows.Keys], updates, Force, cancel.Token);
+            await _deployer.RunAsync(package, rows.Keys, updates, Force, cancel.Token);
         }
         finally
         {

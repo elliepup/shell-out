@@ -30,10 +30,11 @@ public sealed class BatchDeployerTests : IDisposable
         Assert.NotEqual(0, saved.Id);
 
         var check = new Check { Kind = CheckKind.Registry, Path = @"HKLM\SOFTWARE\7-Zip", Phase = CheckPhase.After };
-        _store.SavePackage(saved with { Name = "7-Zip 25", Checks = [check] });
+        _store.SavePackage(saved with { Name = "7-Zip 25", Checks = [check], SuccessCodes = [5, -1] });
         var loaded = Assert.Single(new Store(_path).GetPackages());
-        Assert.Equal((saved.Id, "7-Zip 25", SevenZip.MsiPath), (loaded.Id, loaded.Name, loaded.MsiPath));
+        Assert.Equal((saved.Id, "7-Zip 25", SevenZip.InstallerPath), (loaded.Id, loaded.Name, loaded.InstallerPath));
         Assert.Equal([check], loaded.Checks);
+        Assert.Equal([5, -1], loaded.SuccessCodes);
 
         _store.DeletePackage(saved.Id);
         Assert.Empty(_store.GetPackages());
@@ -48,6 +49,7 @@ public sealed class BatchDeployerTests : IDisposable
             using var command = connection.CreateCommand();
             command.CommandText = """
                 ALTER TABLE packages DROP COLUMN checks;
+                ALTER TABLE packages DROP COLUMN success_codes;
                 INSERT INTO packages (name, msi_path, arguments) VALUES ('Old', 'old.msi', '');
                 """;
             command.ExecuteNonQuery();
@@ -63,7 +65,7 @@ public sealed class BatchDeployerTests : IDisposable
     [InlineData(1603, DeploymentStatus.Failed)]
     public async Task RecordsExitCode(int code, DeploymentStatus expected)
     {
-        await Run((_, _, _) => Task.FromResult(DeployResult.FromInstaller(code, [], "a.log")), "PC-1");
+        await Run((_, _, _) => Task.FromResult(DeployResult.FromInstaller(code, [], true, [], "a.log")), "PC-1");
 
         var entry = Assert.Single(_store.GetHistory());
         Assert.Equal(("7-Zip", "PC-1"), (entry.PackageName, entry.Computer));

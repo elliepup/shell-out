@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.ServiceProcess;
 using System.Text;
 using System.Threading;
@@ -58,7 +59,11 @@ namespace ShellOut.Runner
                 {
                     "check" => new JobOutput
                     {
-                        InstalledVersion = InstalledProducts.FindVersion(job.ProductCode, job.UpgradeCode),
+                        InstalledVersion = job.ProductCode == null
+                            ? null
+                            : InstalledProducts.FindVersion(job.ProductCode, job.UpgradeCode),
+                        InstalledChecksMet = job.Checks.Any(c => c.Phase == CheckPhase.Installed)
+                            && CheckEvaluator.GetFailures(job.Checks, CheckPhase.Installed).Length == 0,
                         FailedChecks = CheckEvaluator.GetFailures(job.Checks, CheckPhase.Before)
                     },
                     "install" => Install(job),
@@ -79,29 +84,37 @@ namespace ShellOut.Runner
 
         private static JobOutput Install(Job job)
         {
-            var msi = Path.Combine(Folder, job.MsiName);
-            var log = Path.Combine(Folder, "install.log");
-            var arguments = $"/i \"{msi}\" /qn /norestart /L*v \"{log}\" {job.ExtraArguments}";
-            // Windows Installer ignores or rejects a product it already has unless told to reinstall it.
-            // Forcing replaces every file. Otherwise only missing or older files are replaced.
-            if (InstalledProducts.IsInstalled(job.ProductCode))
-                arguments += " REINSTALL=ALL REINSTALLMODE=" + (job.Force ? "vamus" : "vomus");
-
+            var installer = Path.Combine(Folder, job.InstallerName);
             using var process = Process.Start(new ProcessStartInfo
             {
-                FileName = Path.Combine(Environment.SystemDirectory, "msiexec.exe"),
-                Arguments = arguments,
+                FileName = job.ProductCode == null
+                    ? installer
+                    : Path.Combine(Environment.SystemDirectory, "msiexec.exe"),
+                Arguments = job.ProductCode == null
+                    ? job.ExtraArguments
+                    : GetMsiArguments(job, installer, job.ProductCode),
                 WorkingDirectory = Folder,
                 UseShellExecute = false
             });
             process!.WaitForExit();
 
-            var installed = process.ExitCode is 0 or 3010 or 1641;
+            var installed = job.SuccessCodes.Contains(process.ExitCode);
             return new JobOutput
             {
                 ExitCode = process.ExitCode,
                 FailedChecks = installed ? CheckEvaluator.GetFailures(job.Checks, CheckPhase.After) : new string[0]
             };
+        }
+
+        private static string GetMsiArguments(Job job, string installer, string productCode)
+        {
+            var log = Path.Combine(Folder, "install.log");
+            var arguments = $"/i \"{installer}\" /qn /norestart /L*v \"{log}\" {job.ExtraArguments}";
+            // Windows Installer ignores or rejects a product it already has unless told to reinstall it.
+            // Forcing replaces every file. Otherwise only missing or older files are replaced.
+            if (InstalledProducts.IsInstalled(productCode))
+                arguments += " REINSTALL=ALL REINSTALLMODE=" + (job.Force ? "vamus" : "vomus");
+            return arguments;
         }
     }
 }

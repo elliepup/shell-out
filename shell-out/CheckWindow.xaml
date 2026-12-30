@@ -17,6 +17,7 @@
         <ComboBox x:Name="PhaseBox" HorizontalAlignment="Stretch">
             <ComboBoxItem Content="Before installing: skip the PC if this isn't true" />
             <ComboBoxItem Content="After installing: report a failure if this isn't true" />
+            <ComboBoxItem Content="Already installed: leave the PC alone if this is true" />
         </ComboBox>
 
         <Label Margin="0,16,0,6" Content="_Look at" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=KindBox}" />

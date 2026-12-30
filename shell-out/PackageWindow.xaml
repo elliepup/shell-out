@@ -23,17 +23,30 @@
                 <ColumnDefinition />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBox x:Name="InstallerBox" />
+            <TextBox x:Name="InstallerBox" TextChanged="OnInstallerChanged" />
             <Button Grid.Column="1" Margin="8,0,0,0" Click="OnBrowse" Content="_Browse…"
                     Style="{StaticResource PressableButton}" />
         </Grid>
-        <TextBlock Style="{StaticResource Hint}" Text="An MSI file on this PC or a network share." />
+        <TextBlock Style="{StaticResource Hint}" Text="An MSI or EXE file on this PC or a network share." />
 
-        <Label Margin="0,16,0,6" Content="Installer _options (optional)" Style="{StaticResource FieldLabel}"
-               Target="{Binding ElementName=OptionsBox}" />
-        <TextBox x:Name="OptionsBox" />
-        <TextBlock Style="{StaticResource Hint}"
-                   Text="For example: ALLUSERS=1. It already installs silently without restarting." />
+        <Grid Margin="0,16,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2*" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <Label Content="Installer _options" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=OptionsBox}" />
+                <TextBox x:Name="OptionsBox" />
+                <!-- Room for two lines, so the window doesn't resize when the hint changes. -->
+                <TextBlock x:Name="OptionsHint" MinHeight="32" Style="{StaticResource Hint}" />
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+                <Label Content="Extra s_uccess codes" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=CodesBox}" />
+                <TextBox x:Name="CodesBox" />
+                <TextBlock Style="{StaticResource Hint}" Text="0, 3010, and 1641 always count as success." />
+            </StackPanel>
+        </Grid>
 
         <Label Margin="0,16,0,6" Content="_Checks (optional)" Style="{StaticResource FieldLabel}"
                Target="{Binding ElementName=CheckList}" />

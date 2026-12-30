@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 namespace ShellOut.Core;
 
 /// <summary>
-/// Installs an MSI on another PC. A temporary service, copied over the ADMIN$ share, checks whether
+/// Runs an MSI or EXE installer on another PC. A temporary service, copied over the ADMIN$ share, checks whether
 /// the PC needs the package, runs the installer as SYSTEM, and reports the exit code and log.
 /// </summary>
 public static partial class Deployer
@@ -30,7 +30,7 @@ public static partial class Deployer
     {
         var computer = request.Computer.Trim();
         Validate(request, computer);
-        var msi = ReadMsi(request.MsiPath);
+        var msi = InstallerType.IsMsi(request.InstallerPath) ? ReadMsi(request.InstallerPath) : null;
 
         var jobName = $"ShellOut-{Guid.NewGuid():N}";
         // ADMIN$ is the Windows folder, where only administrators can write.
@@ -57,20 +57,20 @@ public static partial class Deployer
             }, $"Couldn't start the deployment service on {computer}");
             var checks = await WaitForChecksAsync(computer, jobName, folder, cancel);
 
-            var result = DeployResult.FromChecks(checks.InstalledVersion, msi.ProductVersion, request.Force, checks.FailedChecks);
+            var result = DeployResult.FromChecks(checks, msi?.ProductVersion, request.Force);
             if (result is null)
             {
                 progress?.Report(new(DeployStage.Copy, 0));
-                CheckFreeSpace(computer, request.MsiPath);
-                await CopyMsiAsync(request.MsiPath, folder, progress, cancel);
+                CheckFreeSpace(computer, request.InstallerPath);
+                await CopyInstallerAsync(request.InstallerPath, folder, progress, cancel);
 
                 cancel.ThrowIfCancellationRequested();
                 progress?.Report(new(DeployStage.Install));
                 Attempt(() => RemoteService.Start(computer, jobName, "install"), $"Couldn't start the installer on {computer}");
                 installerStarted = true;
                 var output = await WaitForInstallAsync(request, computer, jobName, folder, cancel);
-                result = DeployResult.FromInstaller(output.ExitCode, output.FailedChecks,
-                    TrySaveLog(computer, request.MsiPath, folder));
+                result = DeployResult.FromInstaller(output.ExitCode, request.SuccessCodes, msi is not null,
+                    output.FailedChecks, TrySaveLog(computer, request.InstallerPath, folder));
             }
             finished = true;
 
@@ -115,10 +115,10 @@ public static partial class Deployer
     {
         if (!ComputerNamePattern().IsMatch(computer))
             throw new DeployException("Enter a computer name, such as PC-042.");
-        if (!request.MsiPath.EndsWith(".msi", StringComparison.OrdinalIgnoreCase))
-            throw new DeployException("Only MSI installers are supported for now.");
-        if (!File.Exists(request.MsiPath))
-            throw new DeployException($"Couldn't find the installer: {request.MsiPath}");
+        if (!InstallerType.IsSupported(request.InstallerPath))
+            throw new DeployException("Choose an MSI or EXE installer.");
+        if (!File.Exists(request.InstallerPath))
+            throw new DeployException($"Couldn't find the installer: {request.InstallerPath}");
         if (request.ExtraArguments.AsSpan().ContainsAny('\r', '\n'))
             throw new DeployException("Installer options must be on one line.");
         if (request.Checks.Select(c => c.GetProblem()).FirstOrDefault(p => p is not null) is { } problem)
@@ -146,11 +146,11 @@ public static partial class Deployer
         }
     }
 
-    private static void CheckFreeSpace(string computer, string msiPath)
+    private static void CheckFreeSpace(string computer, string installerPath)
     {
         // If this fails, opening the share will too, with a clearer error.
         if (!GetDiskFreeSpaceExW($@"\\{computer}\ADMIN$\", out var free, 0, 0)) return;
-        var needed = EstimateSpaceNeeded(new FileInfo(msiPath).Length);
+        var needed = EstimateSpaceNeeded(new FileInfo(installerPath).Length);
         if (free < (ulong)needed)
             throw new DeployException(
                 $"{computer} only has {free / (ulong)Megabyte:N0} MB free. " +
@@ -160,7 +160,7 @@ public static partial class Deployer
     /// <summary>Allows for our copy, the copy Windows Installer keeps, the installed files, and some headroom.</summary>
     internal static long EstimateSpaceNeeded(long msiSize) => msiSize * 4 + 100 * Megabyte;
 
-    private static async Task CopyRunnerAsync(DeployRequest request, MsiInfo msi, string jobName, string folder,
+    private static async Task CopyRunnerAsync(DeployRequest request, MsiInfo? msi, string jobName, string folder,
         CancellationToken cancel)
     {
         await using (var runner = typeof(Deployer).Assembly.GetManifestResourceStream(RunnerName)!)
@@ -170,11 +170,12 @@ public static partial class Deployer
         var job = new Job
         {
             ServiceName = jobName,
-            MsiName = Path.GetFileName(request.MsiPath),
+            InstallerName = Path.GetFileName(request.InstallerPath),
             ExtraArguments = request.ExtraArguments,
-            ProductCode = msi.ProductCode,
-            UpgradeCode = msi.UpgradeCode,
+            ProductCode = msi?.ProductCode,
+            UpgradeCode = msi?.UpgradeCode,
             Force = request.Force,
+            SuccessCodes = [.. DeployResult.UsualSuccessCodes, .. request.SuccessCodes],
             Checks = [.. request.Checks]
         };
         await File.WriteAllTextAsync(Path.Combine(folder, "job.json"), JobJson.Write(job), cancel);
@@ -183,11 +184,11 @@ public static partial class Deployer
         await File.WriteAllTextAsync(Path.Combine(folder, "install-output.json"), "", cancel);
     }
 
-    private static async Task CopyMsiAsync(string msiPath, string folder, IProgress<DeployProgress>? progress,
+    private static async Task CopyInstallerAsync(string installerPath, string folder, IProgress<DeployProgress>? progress,
         CancellationToken cancel)
     {
-        await using var source = File.OpenRead(msiPath);
-        await using var destination = File.Create(Path.Combine(folder, Path.GetFileName(msiPath)));
+        await using var source = File.OpenRead(installerPath);
+        await using var destination = File.Create(Path.Combine(folder, Path.GetFileName(installerPath)));
         var buffer = new byte[Megabyte];
         long copied = 0;
         int read;
@@ -270,7 +271,8 @@ public static partial class Deployer
         }
     }
 
-    private static string? TrySaveLog(string computer, string msiPath, string folder)
+    /// <returns>Null if there is no log, which is normal for EXE installers.</returns>
+    private static string? TrySaveLog(string computer, string installerPath, string folder)
     {
         try
         {
@@ -278,7 +280,7 @@ public static partial class Deployer
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShellOut", "Logs");
             Directory.CreateDirectory(logs);
             var path = Path.Combine(logs,
-                $"{DateTime.Now:yyyy-MM-dd_HHmmss}_{computer}_{Path.GetFileNameWithoutExtension(msiPath)}.log");
+                $"{DateTime.Now:yyyy-MM-dd_HHmmss}_{computer}_{Path.GetFileNameWithoutExtension(installerPath)}.log");
             File.Copy(Path.Combine(folder, "install.log"), path);
             return path;
         }

@@ -6,11 +6,19 @@ using System.Text.RegularExpressions;
 namespace ShellOut.Core;
 
 // Saved in the database by name, so don't rename these.
-public enum CheckPhase { Before, After }
+public enum CheckPhase
+{
+    /// <summary>Skip the PC unless this is met.</summary>
+    Before,
+    /// <summary>Report a failure unless this is met.</summary>
+    After,
+    /// <summary>The package is already installed if all of these are met.</summary>
+    Installed
+}
 public enum CheckKind { File, Registry }
 public enum CheckTest { Exists, DoesNotExist, EqualTo, VersionAtLeast, VersionBelow }
 
-/// <summary>A condition tested on the target PC, before or after installing.</summary>
+/// <summary>A condition tested on the target PC, before or after installing, or to see if it is needed.</summary>
 [DataContract]
 public sealed record Check
 {

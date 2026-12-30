@@ -5,8 +5,9 @@ using Microsoft.Data.Sqlite;
 namespace ShellOut.Core;
 
 /// <param name="Id">0 until the package is saved.</param>
-public sealed record Package(long Id, string Name, string MsiPath, string Arguments)
+public sealed record Package(long Id, string Name, string InstallerPath, string Arguments)
 {
+    public IReadOnlyList<int> SuccessCodes { get; init; } = [];
     public IReadOnlyList<Check> Checks { get; init; } = [];
 }
 
@@ -55,15 +56,25 @@ public sealed class Store
                 message TEXT NOT NULL,
                 log_path TEXT);
             """);
-        if (Query("SELECT COUNT(*) FROM pragma_table_info('packages') WHERE name = 'checks'", r => r.GetInt64(0))[0] == 0)
-            Execute("ALTER TABLE packages ADD COLUMN checks TEXT NOT NULL DEFAULT '[]'");
+        // Columns added since the first version.
+        AddPackageColumn("checks");
+        AddPackageColumn("success_codes");
+    }
+
+    /// <summary>Adds a column that holds a JSON list, if the database doesn't have it yet.</summary>
+    private void AddPackageColumn(string name)
+    {
+        if (Query("SELECT COUNT(*) FROM pragma_table_info('packages') WHERE name = $name",
+                r => r.GetInt64(0), ("$name", name))[0] == 0)
+            Execute($"ALTER TABLE packages ADD COLUMN {name} TEXT NOT NULL DEFAULT '[]'");
     }
 
     public List<Package> GetPackages() => Query(
-        "SELECT id, name, msi_path, arguments, checks FROM packages ORDER BY name COLLATE NOCASE, id",
+        "SELECT id, name, msi_path, arguments, checks, success_codes FROM packages ORDER BY name COLLATE NOCASE, id",
         r => new Package(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3))
         {
-            Checks = JsonSerializer.Deserialize<Check[]>(r.GetString(4), Json) ?? []
+            Checks = JsonSerializer.Deserialize<Check[]>(r.GetString(4), Json) ?? [],
+            SuccessCodes = JsonSerializer.Deserialize<int[]>(r.GetString(5), Json) ?? []
         });
 
     /// <summary>Adds the package, or updates it if it already has an ID.</summary>
@@ -71,19 +82,23 @@ public sealed class Store
     {
         (string, object?)[] values =
         [
-            ("$name", package.Name), ("$msi", package.MsiPath), ("$args", package.Arguments),
-            ("$checks", JsonSerializer.Serialize(package.Checks, Json))
+            ("$name", package.Name), ("$msi", package.InstallerPath), ("$args", package.Arguments),
+            ("$checks", JsonSerializer.Serialize(package.Checks, Json)),
+            ("$codes", JsonSerializer.Serialize(package.SuccessCodes, Json))
         ];
         if (package.Id == 0)
             return package with
             {
                 Id = Query("""
-                    INSERT INTO packages (name, msi_path, arguments, checks)
-                    VALUES ($name, $msi, $args, $checks) RETURNING id
+                    INSERT INTO packages (name, msi_path, arguments, checks, success_codes)
+                    VALUES ($name, $msi, $args, $checks, $codes) RETURNING id
                     """, r => r.GetInt64(0), values)[0]
             };
 
-        Execute("UPDATE packages SET name = $name, msi_path = $msi, arguments = $args, checks = $checks WHERE id = $id",
+        Execute("""
+            UPDATE packages SET name = $name, msi_path = $msi, arguments = $args, checks = $checks,
+                success_codes = $codes WHERE id = $id
+            """,
             [.. values, ("$id", package.Id)]);
         return package;
     }
@@ -97,7 +112,7 @@ public sealed class Store
         INSERT INTO deployments (package_name, msi_path, arguments, computer, started_at, status, message)
         VALUES ($name, $msi, $args, $computer, $now, $status, '') RETURNING id
         """,
-        r => r.GetInt64(0), ("$name", package.Name), ("$msi", package.MsiPath), ("$args", package.Arguments),
+        r => r.GetInt64(0), ("$name", package.Name), ("$msi", package.InstallerPath), ("$args", package.Arguments),
         ("$computer", computer), ("$now", Now()), ("$status", nameof(DeploymentStatus.Running)))[0];
 
     public void FinishDeployment(long id, DeployResult result) => Execute("""

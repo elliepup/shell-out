@@ -24,6 +24,8 @@ public partial class MainWindow : Window
 
     private async void OnDeploy(object sender, RoutedEventArgs e) => await _model.DeployAsync();
 
+    private async void OnRetry(object sender, RoutedEventArgs e) => await _model.RetryAsync();
+
     private void OnCancel(object sender, RoutedEventArgs e) => _model.Cancel();
 
     private void OnAdd(object sender, RoutedEventArgs e) => EditPackage(new Package(0, "", "", ""));
@@ -52,19 +54,19 @@ public partial class MainWindow : Window
     {
         // Leave text dragged into the computers box alone.
         if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-        e.Effects = DroppedMsi(e) is null ? DragDropEffects.None : DragDropEffects.Copy;
+        e.Effects = DroppedInstaller(e) is null ? DragDropEffects.None : DragDropEffects.Copy;
         e.Handled = true;
     }
 
     private void OnDrop(object sender, DragEventArgs e)
     {
-        if (DroppedMsi(e) is { } path)
+        if (DroppedInstaller(e) is { } path)
             EditPackage(new Package(0, Path.GetFileNameWithoutExtension(path), path, ""));
     }
 
-    private static string? DroppedMsi(DragEventArgs e) =>
+    private static string? DroppedInstaller(DragEventArgs e) =>
         e.Data.GetData(DataFormats.FileDrop) is string[] and [var path]
-        && path.EndsWith(".msi", StringComparison.OrdinalIgnoreCase) ? path : null;
+        && InstallerType.IsSupported(path) ? path : null;
 
     private void OnOpenLog(object sender, RoutedEventArgs e) =>
         OpenLog(((sender as FrameworkElement)?.DataContext as TargetRow)?.LogPath);

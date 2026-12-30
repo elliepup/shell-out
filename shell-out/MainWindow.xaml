@@ -98,11 +98,11 @@
                                  SelectedItem="{Binding SelectedPackage}">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding MsiPath}" />
+                                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding InstallerPath}" />
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
-                        <TextBlock Margin="12" IsHitTestVisible="False" Text="Add a package to get started, or drop an MSI file here.">
+                        <TextBlock Margin="12" IsHitTestVisible="False" Text="Add a package to get started, or drop an MSI or EXE file here.">
                             <TextBlock.Style>
                                 <Style BasedOn="{StaticResource Hint}" TargetType="TextBlock">
                                     <Setter Property="Visibility" Value="Collapsed" />
@@ -148,8 +148,13 @@
                             Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
                             BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
                         <DockPanel>
-                            <TextBlock x:Name="SummaryText" Margin="0,0,0,8" AutomationProperties.LiveSetting="Polite"
-                                       DockPanel.Dock="Top" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                            <!-- Fixed height, so the list doesn't move when the button appears. -->
+                            <Grid Height="34" Margin="0,0,12,8" DockPanel.Dock="Top">
+                            <Button HorizontalAlignment="Right" Click="OnRetry" Content="Re_try failed"
+                                    Style="{StaticResource PressableButton}"
+                                    Visibility="{Binding CanRetry, Converter={StaticResource VisibleIfTrue}}" />
+                            <TextBlock x:Name="SummaryText" Margin="0,0,130,0" VerticalAlignment="Center"
+                                       AutomationProperties.LiveSetting="Polite" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                                        Text="{Binding Summary}" TextTrimming="CharacterEllipsis">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
@@ -161,6 +166,7 @@
                                     </Style>
                                 </TextBlock.Style>
                             </TextBlock>
+                            </Grid>
                             <Grid>
                                 <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto">
                                     <ItemsControl Margin="0,0,12,0" Focusable="False" ItemsSource="{Binding Targets}" />

@@ -76,9 +76,10 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null)
     {
         try
         {
-            var request = new DeployRequest(computer, package.MsiPath)
+            var request = new DeployRequest(computer, package.InstallerPath)
             {
                 ExtraArguments = package.Arguments,
+                SuccessCodes = package.SuccessCodes,
                 Checks = package.Checks,
                 Force = force
             };

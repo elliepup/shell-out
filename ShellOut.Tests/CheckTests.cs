@@ -59,13 +59,51 @@ public sealed class CheckTests
     [InlineData("4.0", false, DeploymentStatus.AlreadyInstalled)]
     [InlineData("3.0", true, null)]
     public void SkipsCurrentVersions(string? installed, bool force, DeploymentStatus? expected) =>
-        Assert.Equal(expected, DeployResult.FromChecks(installed, "3.0.0", force, [])?.Status);
+        Assert.Equal(expected, DeployResult.FromChecks(new() { InstalledVersion = installed }, "3.0.0", force)?.Status);
 
     [Fact]
     public void UnmetChecksDecideTheResult()
     {
-        Assert.Equal(DeploymentStatus.Skipped, DeployResult.FromChecks(null, "3.0", true, ["a exists"])?.Status);
-        Assert.Equal(DeploymentStatus.Failed, DeployResult.FromInstaller(0, ["a exists"], null).Status);
+        Assert.Equal(DeploymentStatus.Skipped, DeployResult.FromChecks(new() { FailedChecks = ["a exists"] }, null, true)?.Status);
+        Assert.Equal(DeploymentStatus.Failed, DeployResult.FromInstaller(0, [], true, ["a exists"], null).Status);
+    }
+
+    [Fact]
+    public void InstalledChecksSkipUnlessForced()
+    {
+        // An EXE has no version of its own to compare.
+        var output = new JobOutput { InstalledChecksMet = true, FailedChecks = ["a exists"] };
+        Assert.Equal(DeploymentStatus.AlreadyInstalled, DeployResult.FromChecks(output, null, force: false)?.Status);
+        Assert.Equal(DeploymentStatus.Skipped, DeployResult.FromChecks(output, null, force: true)?.Status);
+    }
+
+    [Theory]
+    [InlineData(0, DeploymentStatus.Succeeded)]
+    [InlineData(5, DeploymentStatus.Succeeded)]
+    [InlineData(3010, DeploymentStatus.RebootRequired)]
+    [InlineData(1, DeploymentStatus.Failed)]
+    public void UnderstandsExeExitCodes(int code, DeploymentStatus expected) =>
+        Assert.Equal(expected, DeployResult.FromInstaller(code, [5], false, [], null).Status);
+
+    [Theory]
+    [InlineData("app.exe", "xx Nullsoft.NSIS.exehead xx", "/S")]
+    [InlineData("app.exe", "xx .wixburn xx", "/quiet /norestart")]
+    [InlineData("app.exe", "xx JR.Inno.Setup xx", "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART")]
+    [InlineData("app.exe", "something else", null)]
+    [InlineData("app.msi", "xx .wixburn xx", null)]
+    public void SuggestsSilentOptions(string name, string content, string? expected)
+    {
+        var folder = Directory.CreateTempSubdirectory("shellout-test-");
+        try
+        {
+            var path = Path.Combine(folder.FullName, name);
+            File.WriteAllText(path, content);
+            Assert.Equal(expected, InstallerType.Detect(path)?.SilentOptions);
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
     }
 
     [Fact]

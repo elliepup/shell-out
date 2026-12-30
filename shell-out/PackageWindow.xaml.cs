@@ -18,7 +18,10 @@ public partial class PackageWindow : Window
         InitializeComponent();
         Package = package;
         Title = package.Id == 0 ? "Add package" : "Edit package";
-        (NameBox.Text, InstallerBox.Text, OptionsBox.Text) = (package.Name, package.MsiPath, package.Arguments);
+        (NameBox.Text, OptionsBox.Text, InstallerBox.Text) = (package.Name, package.Arguments, package.InstallerPath);
+        ShowOptionsHint();
+        CodesBox.Text = string.Join(", ", package.SuccessCodes);
+        if (package.Id == 0 && package.InstallerPath != "") SuggestOptions(package.InstallerPath);
         CheckList.ItemsSource = _checks = [.. package.Checks];
         CheckList.SelectedIndex = 0;
         NameBox.SelectAll();
@@ -28,11 +31,42 @@ public partial class PackageWindow : Window
 
     private void OnBrowse(object sender, RoutedEventArgs e)
     {
-        var dialog = new OpenFileDialog { Filter = "Windows Installer packages (*.msi)|*.msi" };
+        var dialog = new OpenFileDialog { Filter = "Installers (*.msi;*.exe)|*.msi;*.exe" };
         if (dialog.ShowDialog(this) != true) return;
         InstallerBox.Text = dialog.FileName;
         if (NameBox.Text.Trim() == "") NameBox.Text = Path.GetFileNameWithoutExtension(dialog.FileName);
+        SuggestOptions(dialog.FileName);
     }
+
+    private void OnInstallerChanged(object sender, TextChangedEventArgs e) => ShowOptionsHint();
+
+    private void ShowOptionsHint() =>
+        OptionsHint.Text = InstallerBox.Text.Trim().Trim('"').EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            ? "EXE installers need a silent option. Common ones are /S, /quiet, and /VERYSILENT."
+            : "Optional for an MSI, which already installs silently. For example: ALLUSERS=1.";
+
+    /// <summary>Fills in the silent option if we recognize the installer. Never replaces what's there.</summary>
+    private void SuggestOptions(string path)
+    {
+        if (OptionsBox.Text.Trim() != "" || InstallerType.Detect(path) is not { } type) return;
+        OptionsBox.Text = type.SilentOptions;
+        OptionsHint.Text = $"Recognized as {type.Name}, so its usual silent option was filled in.";
+    }
+
+    private static bool TryParseCodes(string text, out int[] codes)
+    {
+        var parts = text.Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries);
+        codes = [.. parts.Select(p => int.TryParse(p, out var code) ? code : (int?)null).OfType<int>()];
+        return codes.Length == parts.Length;
+    }
+
+    /// <summary>The installer runs where nobody can see it, so a window would leave it waiting.</summary>
+    private bool ConfirmNoOptions(string path) =>
+        InstallerType.IsMsi(path) || OptionsBox.Text.Trim() != "" ||
+        MessageBox.Show(this,
+            "This EXE has no silent option. If it shows a window, nobody will see it, and the deployment " +
+            "will wait until it times out.\n\nSave anyway?",
+            Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
 
     private void OnAddCheck(object sender, RoutedEventArgs e)
     {
@@ -66,11 +100,20 @@ public partial class PackageWindow : Window
         var path = InstallerBox.Text.Trim().Trim('"');
 
         if (name == "") ShowError("Enter a name.", NameBox);
-        else if (!path.EndsWith(".msi", StringComparison.OrdinalIgnoreCase)) ShowError("Choose an MSI file.", InstallerBox);
+        else if (!InstallerType.IsSupported(path)) ShowError("Choose an MSI or EXE file.", InstallerBox);
         else if (!Path.IsPathFullyQualified(path) || !File.Exists(path)) ShowError("Couldn't find that installer.", InstallerBox);
+        else if (!TryParseCodes(CodesBox.Text, out var codes)) ShowError("Success codes must be numbers, such as 5, 100.", CodesBox);
+        else if (!ConfirmNoOptions(path)) OptionsBox.Focus();
         else
         {
-            Package = Package with { Name = name, MsiPath = NetworkPath.ToUnc(path), Arguments = OptionsBox.Text.Trim(), Checks = [.. _checks] };
+            Package = Package with
+            {
+                Name = name,
+                InstallerPath = NetworkPath.ToUnc(path),
+                Arguments = OptionsBox.Text.Trim(),
+                SuccessCodes = codes,
+                Checks = [.. _checks]
+            };
             DialogResult = true;
         }
     }

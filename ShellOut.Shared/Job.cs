@@ -10,11 +10,14 @@ namespace ShellOut.Core;
 public sealed class Job
 {
     [DataMember] public string ServiceName { get; set; } = "";
-    [DataMember] public string MsiName { get; set; } = "";
+    [DataMember] public string InstallerName { get; set; } = "";
     [DataMember] public string ExtraArguments { get; set; } = "";
-    [DataMember] public string ProductCode { get; set; } = "";
+    /// <summary>MSI only. Null means the installer is an EXE.</summary>
+    [DataMember] public string? ProductCode { get; set; }
     [DataMember] public string? UpgradeCode { get; set; }
     [DataMember] public bool Force { get; set; }
+    /// <summary>Exit codes that mean the installer worked.</summary>
+    [DataMember] public int[] SuccessCodes { get; set; } = new int[0];
     [DataMember] public Check[] Checks { get; set; } = new Check[0];
 }
 
@@ -24,6 +27,8 @@ public sealed class JobOutput
 {
     /// <summary>The newest version already on the PC, if any.</summary>
     [DataMember] public string? InstalledVersion { get; set; }
+    /// <summary>The package has "already installed" checks, and all of them are met.</summary>
+    [DataMember] public bool InstalledChecksMet { get; set; }
     [DataMember] public int ExitCode { get; set; }
     [DataMember] public string[] FailedChecks { get; set; } = new string[0];
     /// <summary>Set if the runner itself failed.</summary>
