@@ -15,6 +15,8 @@ public sealed class Scheduler(Store store, Runs runs, ComputerGroups groups, Rea
 
     /// <summary>What's being worked on, and its deployment once that has started.</summary>
     private readonly ConcurrentDictionary<long, long?> _active = [];
+    /// <summary>Held while adding what a weekly schedule starts, so it can't be added twice or after it's removed.</summary>
+    private readonly Lock _repeating = new();
     private long _revision = DateTime.UtcNow.Ticks;
 
     /// <summary>Changes whenever a schedule does.</summary>
@@ -26,10 +28,17 @@ public sealed class Scheduler(Store store, Runs runs, ComputerGroups groups, Rea
         var computers = BatchDeployer.ParseComputers(string.Join('\n', request.Computers));
         var groupIds = (request.GroupIds ?? []).Distinct().ToArray();
         if (computers.Length == 0 && groupIds.Length == 0) throw new ServerException("Enter at least one computer or choose a group.");
-        if (request.StartAt < time.GetUtcNow()) throw new ServerException("Choose a time in the future.");
+        var start = request.StartAt;
+        if (request.Repeat is { } repeat)
+        {
+            if (repeat.GetProblem() is { } problem) throw new ServerException(problem);
+            var now = time.GetUtcNow();
+            start = repeat.GetNext(start > now ? start.AddTicks(-1) : now);
+        }
+        else if (start < time.GetUtcNow()) throw new ServerException("Choose a time in the future.");
         if (request.RetryMinutes < 0) throw new ServerException("Choose how long to keep trying.");
-        var schedule = groups.AddSchedule(new(0, item.Id, item.Name, computers, request.Force, request.StartAt,
-            request.RetryMinutes, user, request.StartAt, Kind: item.Kind) { GroupIds = groupIds });
+        var schedule = groups.AddSchedule(new(0, item.Id, item.Name, computers, request.Force, start,
+            request.RetryMinutes, user, start, Kind: item.Kind) { GroupIds = groupIds, Repeat = request.Repeat });
         store.AddChange(user, ChangeArea.Schedule, item.Name, $"Scheduled for {Describe(schedule)}");
         Changed();
         return schedule;
@@ -38,7 +47,7 @@ public sealed class Scheduler(Store store, Runs runs, ComputerGroups groups, Rea
     public void Remove(long id, string user)
     {
         if (store.GetSchedules().Find(s => s.Id == id) is not { } schedule) return;
-        store.DeleteSchedule(id);
+        lock (_repeating) store.DeleteSchedule(id);
         store.AddChange(user, ChangeArea.Schedule, schedule.Name, $"Removed the schedule for {Describe(schedule)}");
         if (_active.TryGetValue(id, out var runId) && runId is { } run) runs.Cancel(run);
         Changed();
@@ -64,10 +73,48 @@ public sealed class Scheduler(Store store, Runs runs, ComputerGroups groups, Rea
     internal Task StartDue(CancellationToken stopping)
     {
         var now = time.GetUtcNow();
+        AddDueOccurrences(now);
         return Task.WhenAll(store.GetSchedules()
-            .Where(s => s.State is ScheduleState.Waiting or ScheduleState.Retrying && s.NextAt <= now)
+            .Where(s => s.Repeat is null && s.State is ScheduleState.Waiting or ScheduleState.Retrying && s.NextAt <= now)
             .Where(s => _active.TryAdd(s.Id, null))
             .Select(s => Task.Run(() => ProcessAsync(s, stopping), CancellationToken.None)));
+    }
+
+    /// <summary>Adds a schedule of its own for each weekly one that's due.</summary>
+    private void AddDueOccurrences(DateTimeOffset now)
+    {
+        lock (_repeating)
+        {
+            var all = store.GetSchedules();
+            foreach (var weekly in all.Where(s => s.Repeat is not null && s.NextAt <= now))
+            {
+                // If the server was off for weeks, only the latest time matters.
+                var (due, next) = (weekly.StartAt, weekly.Repeat!.GetNext(weekly.StartAt));
+                while (next <= now) (due, next) = (next, weekly.Repeat.GetNext(next));
+                var occurrence = weekly with { StartAt = due, ParentId = weekly.Id };
+
+                var earlier = all.Where(s => s.ParentId == weekly.Id).ToArray();
+                if (earlier.Any(s => _active.ContainsKey(s.Id)))
+                {
+                    // It may only be checking whether PCs are back on, so look again in a few seconds.
+                    if (now < due + MaxDelay - TimeSpan.FromMinutes(1)) continue;
+                    store.AddOccurrence(occurrence with
+                    {
+                        State = ScheduleState.Ended, Note = "Skipped this time, because the one before was still running."
+                    }, next, []);
+                }
+                // Takes over from one that's still waiting for PCs, so the same PC isn't done twice at once.
+                else store.AddOccurrence(occurrence, next, earlier.Select(s => s.Id));
+                Changed();
+            }
+        }
+    }
+
+    /// <summary>Call when a package or sequence gets another name.</summary>
+    public void Rename(ItemKind kind, long itemId, string name)
+    {
+        store.RenameScheduled(kind, itemId, name);
+        Changed();
     }
 
     private async Task ProcessAsync(Schedule schedule, CancellationToken stopping)
@@ -169,7 +216,8 @@ public sealed class Scheduler(Store store, Runs runs, ComputerGroups groups, Rea
     private void End(Schedule schedule, string note) =>
         store.UpdateSchedule(schedule with { State = ScheduleState.Ended, Note = note });
 
-    private string Describe(Schedule schedule) => $"{schedule.StartAt.LocalDateTime:g} on "
+    private string Describe(Schedule schedule) => (schedule.Repeat is { } repeat
+            ? $"{repeat.Describe()}, next on {schedule.StartAt.LocalDateTime:d}, on " : $"{schedule.StartAt.LocalDateTime:g} on ")
         + string.Join(", ", groups.GetNames(schedule.GroupIds).Select(n => $"the group {n}").Concat(schedule.Computers));
 
     private void Changed() => Interlocked.Increment(ref _revision);

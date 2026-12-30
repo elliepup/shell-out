@@ -46,6 +46,16 @@ organizational unit from Active Directory. Then choose it under **Groups** on th
   can change a group in Active Directory can change which PCs it deploys to.**
 - Groups inside a group are included, and disabled PCs are left out. The server looks in its own domain.
 
+## Deploy every week
+
+Choose **Schedule**, then **Every week**, and pick the days. Each time, it uses the package as it is then and skips PCs
+that already have it, unless you chose to reinstall. That keeps PCs up to date with the versions you approve. Scripts in a
+sequence run every time.
+
+- It starts at the same time by the clock when daylight saving time begins or ends.
+- PCs that are off are retried until the time runs out or the next one starts, whichever is first.
+- If the server was off for several weeks, it doesn't make up for all of them.
+
 ## Find things
 
 Give packages and sequences a **group** to list them together. Right-click one to move it, or a group's heading to

@@ -177,6 +177,129 @@ public sealed class SchedulerTests : IAsyncLifetime
         Assert.Single(_deployed);
     }
 
+    private static readonly string Eastern = "Eastern Standard Time";
+
+    /// <summary>The night is a Saturday.</summary>
+    private Task<Schedule> AddWeeklyAsync(int retryMinutes, DayOfWeek[] days, params string[] computers) => _client.AddScheduleAsync(
+        new(_package.Id, computers, false, Night, retryMinutes, Repeat: new(days, new(2, 0), Eastern)));
+
+    [Fact]
+    public async Task RepeatsEveryWeek()
+    {
+        var weekly = await AddWeeklyAsync(0, [DayOfWeek.Saturday, DayOfWeek.Tuesday], "PC-1");
+        Assert.Equal(Night, weekly.StartAt);
+        await TickAsync(Night.AddMinutes(-1));
+        Assert.Empty(_deployed);
+        await Task.WhenAll(TickAsync(Night), TickAsync(Night));
+        await TickAsync(Night.AddMinutes(1));
+        Assert.Single(_deployed);
+        var left = Assert.Single(await _client.GetSchedulesAsync());
+        Assert.Equal((weekly.Id, ScheduleState.Waiting, Night.AddDays(3)), (left.Id, left.State, left.StartAt));
+        Assert.Equal(["PC-1"], left.Computers);
+
+        await TickAsync(Night.AddDays(3));
+        await TickAsync(Night.AddDays(7));
+        Assert.Equal(3, _deployed.Count);
+        await Assert.ThrowsAsync<ServerException>(() => _client.DeletePackageAsync(_package.Id));
+        await _client.RemoveScheduleAsync(weekly.Id);
+        await TickAsync(Night.AddDays(10));
+        Assert.Equal(3, _deployed.Count);
+        Assert.Contains("every Tuesday and Saturday at 2:00", (await _client.GetChangesAsync(new(Area: ChangeArea.Schedule))).Items[0]
+            .Description.Replace('\u202f', ' '));
+    }
+
+    [Fact]
+    public async Task NextWeekTakesOverFromPcsThatAreStillOff()
+    {
+        _off["PC-2"] = true;
+        await AddWeeklyAsync(4320, [DayOfWeek.Saturday, DayOfWeek.Sunday], "PC-1", "PC-2");
+        await TickAsync(Night);
+        var schedules = await _client.GetSchedulesAsync();
+        Assert.Equal(["PC-2"], Assert.Single(schedules, s => s.State == ScheduleState.Retrying).Computers);
+        await TickAsync(Night.AddDays(1));
+        schedules = await _client.GetSchedulesAsync();
+        // One for each day would try the same PC twice at once.
+        Assert.Equal(Night.AddDays(1), Assert.Single(schedules, s => s.State == ScheduleState.Retrying).StartAt);
+        Assert.Equal(["PC-1", "PC-2"], Assert.Single(schedules, s => s.Repeat is not null).Computers);
+        _off.Clear();
+        await TickAsync(Night.AddDays(1).AddMinutes(10));
+        Assert.Equal(["PC-1", "PC-1", "PC-2"], _deployed.Order());
+        Assert.Single(await _client.GetSchedulesAsync());
+    }
+
+    [Fact]
+    public async Task SkipsATimeWhileTheOneBeforeIsRunning()
+    {
+        var finish = new TaskCompletionSource();
+        _install = _ => finish.Task;
+        await AddWeeklyAsync(0, [DayOfWeek.Saturday, DayOfWeek.Sunday], "PC-1");
+        var work = TickAsync(Night);
+        for (var i = 0; i < 200 && (await _client.GetSchedulesAsync()).All(s => s.State != ScheduleState.Running); i++) await Task.Delay(25);
+        await TickAsync(Night.AddDays(1));
+        Assert.Equal(2, (await _client.GetSchedulesAsync()).Length); // Waits a little first.
+        await TickAsync(Night.AddDays(1).AddMinutes(14.5));
+        Assert.Contains("still running", Assert.Single(await _client.GetSchedulesAsync(), s => s.State == ScheduleState.Ended).Note);
+        finish.SetResult();
+        await work;
+        await TickAsync(Night.AddDays(7));
+        Assert.Equal(2, _deployed.Count);
+        Assert.Single(await _client.GetSchedulesAsync()); // The note goes away once it works again.
+    }
+
+    [Fact]
+    public async Task CatchesUpOnceAfterTheServerWasOffForWeeks()
+    {
+        await AddWeeklyAsync(0, [DayOfWeek.Saturday], "PC-1");
+        await TickAsync(Night.AddDays(23));
+        var schedules = await _client.GetSchedulesAsync();
+        Assert.Equal(2, schedules.Length);
+        var missed = Assert.Single(schedules, s => s.State == ScheduleState.Ended);
+        Assert.Equal(Night.AddDays(21), missed.StartAt);
+        Assert.Contains("wasn't running", missed.Note);
+        Assert.Equal(Night.AddDays(28), Assert.Single(schedules, s => s.Repeat is not null).StartAt);
+        Assert.Empty(_deployed);
+        await TickAsync(Night.AddDays(28).AddMinutes(10)); // Close enough to on time.
+        Assert.Single(_deployed);
+    }
+
+    [Fact]
+    public async Task WeeklySchedulesLookUpGroupsEachTime()
+    {
+        var group = await _client.SaveComputerGroupAsync(new(0, "Lab", ["LAB-1"]));
+        await _client.AddScheduleAsync(new(_package.Id, [], false, Night, 0, GroupIds: [group.Id],
+            Repeat: new([DayOfWeek.Saturday], new(2, 0), Eastern)));
+        await TickAsync(Night);
+        await _client.SaveComputerGroupAsync(group with { Computers = ["LAB-2"] });
+        await _client.SavePackageAsync(_package with { Name = "Renamed" });
+        await TickAsync(Night.AddDays(7));
+        Assert.Equal(["LAB-1", "LAB-2"], _deployed);
+        var weekly = Assert.Single(await _client.GetSchedulesAsync());
+        Assert.Equal(("Renamed", group.Id), (weekly.Name, Assert.Single(weekly.GroupIds)));
+        await Assert.ThrowsAsync<ServerException>(() => _client.DeleteComputerGroupAsync(group.Id));
+    }
+
+    [Fact]
+    public async Task RejectsBadRepeats()
+    {
+        await Assert.ThrowsAsync<ServerException>(() => AddWeeklyAsync(0, [], "PC-1"));
+        await Assert.ThrowsAsync<ServerException>(() => AddWeeklyAsync(0, [(DayOfWeek)9], "PC-1"));
+        await Assert.ThrowsAsync<ServerException>(() => _client.AddScheduleAsync(
+            new(_package.Id, ["PC-1"], false, Night, 0, Repeat: new([DayOfWeek.Monday], new(2, 0), "Nowhere"))));
+        // A start in the past only means the next matching day.
+        _clock.Now = Night.AddDays(2);
+        Assert.Equal(Night.AddDays(7), (await AddWeeklyAsync(0, [DayOfWeek.Saturday], "PC-1")).StartAt);
+    }
+
+    [Theory]
+    [InlineData("2030-03-03T12:00-05:00", 2, 30, "2030-03-10T03:30-04:00")] // That Sunday has no 2:30.
+    [InlineData("2030-03-10T12:00-04:00", 2, 30, "2030-03-17T02:30-04:00")] // Back to normal after.
+    [InlineData("2030-10-28T12:00-04:00", 2, 0, "2030-11-03T02:00-05:00")]
+    [InlineData("2030-10-28T12:00-04:00", 1, 30, "2030-11-03T01:30-05:00")] // Happens twice that night, but only runs once.
+    [InlineData("2030-11-03T01:30-05:00", 1, 30, "2030-11-10T01:30-05:00")]
+    public void KeepsTheSameTimeWhenTheClocksChange(string after, int hour, int minute, string expected) =>
+        Assert.Equal(DateTimeOffset.Parse(expected),
+            new WeeklyRepeat([DayOfWeek.Sunday], new(hour, minute), Eastern).GetNext(DateTimeOffset.Parse(after)));
+
     [Fact]
     public async Task SkipsPcsSomeoneAlreadyDidByHand()
     {
