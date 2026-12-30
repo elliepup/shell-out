@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <!-- Build the runner first, then embed it so there is only one thing to ship. -->
+  <ItemGroup>
+    <ProjectReference Include="..\ShellOut.Runner\ShellOut.Runner.csproj"
+                      ReferenceOutputAssembly="false"
+                      SkipGetTargetFrameworkProperties="true" />
+    <EmbeddedResource Include="..\ShellOut.Runner\bin\$(Configuration)\net472\ShellOut.Runner.exe"
+                      LogicalName="ShellOut.Runner.exe"
+                      Visible="false" />
+  </ItemGroup>
+
+</Project>

@@ -1,9 +1,5 @@
-﻿<Application x:Class="shell_out.App"
+<Application x:Class="shell_out.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:shell_out"
-             StartupUri="MainWindow.xaml">
-    <Application.Resources>
-         
-    </Application.Resources>
-</Application>
+             ThemeMode="System"
+             StartupUri="MainWindow.xaml" />
