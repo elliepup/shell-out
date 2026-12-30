@@ -4,7 +4,7 @@ using ShellOut.Core;
 namespace shell_out;
 
 /// <summary>Chooses when to deploy a package. The schedule has been saved if the dialog returns true.</summary>
-public partial class ScheduleWindow : Window
+public partial class ScheduleWindow : AppWindow
 {
     private readonly ServerClient _server;
     private readonly Package _package;
@@ -17,7 +17,7 @@ public partial class ScheduleWindow : Window
     {
         InitializeComponent();
         (_package, _computers, _force, _server) = (package, computers, force, server);
-        WhatText.Text = $"Deploy {package.Name} to {(computers.Length == 1 ? "1 PC" : $"{computers.Length} PCs")}";
+        Title = $"Deploy {package.Name} to {(computers.Length == 1 ? "1 PC" : $"{computers.Length} PCs")}";
         ComputersText.Text = string.Join(", ", computers) + (force ? "\nReinstalls it on PCs that already have it." : "");
         RetryList.ItemsSource = new RetryChoice[]
         {

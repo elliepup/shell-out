@@ -5,7 +5,7 @@ using ShellOut.Core;
 namespace shell_out;
 
 /// <summary>Searches the winget catalog. <see cref="Selected"/> holds the choice if the dialog returns true.</summary>
-public partial class WingetWindow : Window
+public partial class WingetWindow : AppWindow
 {
     private readonly ServerClient _server;
     private int _searches;

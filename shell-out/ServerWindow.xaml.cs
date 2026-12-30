@@ -4,7 +4,7 @@ using ShellOut.Core;
 namespace shell_out;
 
 /// <summary>Chooses a server and makes sure it works. <see cref="Client"/> is connected to it if the dialog returns true.</summary>
-public partial class ServerWindow : Window
+public partial class ServerWindow : AppWindow
 {
     private readonly CancellationTokenSource _cancel = new();
     private readonly Func<string, ServerClient> _createClient;

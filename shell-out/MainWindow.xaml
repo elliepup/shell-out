@@ -1,335 +1,559 @@
-<Window
+<local:AppWindow
     x:Class="shell_out.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="clr-namespace:shell_out"
     Title="Shell Out"
-    Width="980"
-    Height="700"
-    MinWidth="760"
-    MinHeight="560"
+    Width="1160"
+    Height="760"
+    MinWidth="1080"
+    MinHeight="600"
     AllowDrop="True"
     Closed="OnClosed"
     DragOver="OnDragOver"
     Drop="OnDrop"
     Loaded="OnLoaded"
+    Style="{StaticResource AppFrame}"
     WindowStartupLocation="CenterScreen">
 
     <Window.Resources>
-        <ResourceDictionary>
-            <ResourceDictionary.MergedDictionaries>
-                <ResourceDictionary Source="Styles.xaml" />
-            </ResourceDictionary.MergedDictionaries>
+        <!-- Pages, listed down the side. Set Tag to an icon. -->
+        <Style TargetType="TabItem">
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource InnerFocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="Row" Height="36" Margin="0,0,0,2" Padding="10,0" Background="Transparent"
+                                BorderBrush="Transparent" BorderThickness="1" CornerRadius="8"
+                                TextElement.Foreground="{TemplateBinding Foreground}">
+                            <DockPanel>
+                                <TextBlock Margin="0,1,11,0" Style="{StaticResource Icon}"
+                                           Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" />
+                                <ContentPresenter VerticalAlignment="Center" ContentSource="Header" />
+                            </DockPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource NavHover}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource Surface}" />
+                                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Line}" />
+                                <Setter Property="Foreground" Value="{DynamicResource Text}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-            <BooleanToVisibilityConverter x:Key="VisibleIfTrue" />
+        <Style x:Key="EmptyText" BasedOn="{StaticResource Hint}" TargetType="TextBlock">
+            <Setter Property="MaxWidth" Value="420" />
+            <Setter Property="Margin" Value="24" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="LineHeight" Value="20" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextAlignment" Value="Center" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+        </Style>
 
-            <DataTemplate DataType="{x:Type local:TargetRow}">
-                <Grid MinHeight="40">
+        <Style x:Key="TableHeader" TargetType="Border">
+            <Setter Property="Height" Value="40" />
+            <Setter Property="Padding" Value="20,0" />
+            <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
+            <Setter Property="DockPanel.Dock" Value="Top" />
+        </Style>
+
+        <DataTemplate DataType="{x:Type local:TargetRow}">
+            <Border MinHeight="48" Padding="20,6,16,6" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0">
+                <Grid>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="28" />
+                        <ColumnDefinition Width="32" />
                         <ColumnDefinition Width="150" />
                         <ColumnDefinition />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="StateIcon" HorizontalAlignment="Left"
-                               Foreground="{DynamicResource TextFillColorTertiaryBrush}"
-                               Style="{StaticResource Icon}" Text="&#xEA3A;" />
-                    <TextBlock Grid.Column="1" VerticalAlignment="Center" FontWeight="SemiBold"
-                               Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                               Text="{Binding Computer}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Computer}" />
+                    <Control HorizontalAlignment="Left" Style="{StaticResource StateBadge}" />
+                    <TextBlock Grid.Column="1" VerticalAlignment="Center" FontWeight="SemiBold" Text="{Binding Computer}"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Computer}" />
                     <!-- Tabular digits stop the percentage and timer from jittering. -->
-                    <TextBlock Grid.Column="2" Margin="12,8" VerticalAlignment="Center"
-                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                    <TextBlock Grid.Column="2" Margin="12,0" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}"
                                Text="{Binding Detail}" TextWrapping="Wrap" Typography.NumeralAlignment="Tabular" />
                     <!-- Hidden, not collapsed, so the text doesn't reflow when the button appears. -->
-                    <Button x:Name="LogButton" Grid.Column="3" VerticalAlignment="Center" Click="OnOpenLog" Content="Log"
-                            Style="{StaticResource PressableButton}" />
+                    <Button x:Name="LogButton" Grid.Column="3" Click="OnOpenLog" Content="Log" Style="{StaticResource GhostButton}" />
                 </Grid>
-                <DataTemplate.Triggers>
-                    <DataTrigger Binding="{Binding LogPath}" Value="{x:Null}">
-                        <Setter TargetName="LogButton" Property="Visibility" Value="Hidden" />
-                    </DataTrigger>
-                    <DataTrigger Binding="{Binding State}" Value="Running">
-                        <Setter TargetName="StateIcon" Property="Text" Value="&#xE76C;" />
-                        <Setter TargetName="StateIcon" Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}" />
-                    </DataTrigger>
-                    <DataTrigger Binding="{Binding State}" Value="Success">
-                        <Setter TargetName="StateIcon" Property="Text" Value="&#xE73E;" />
-                        <Setter TargetName="StateIcon" Property="Foreground" Value="{DynamicResource SystemFillColorSuccessBrush}" />
-                    </DataTrigger>
-                    <DataTrigger Binding="{Binding State}" Value="Skipped">
-                        <Setter TargetName="StateIcon" Property="Text" Value="&#xE738;" />
-                    </DataTrigger>
-                    <DataTrigger Binding="{Binding State}" Value="Warning">
-                        <Setter TargetName="StateIcon" Property="Text" Value="&#xE7BA;" />
-                        <Setter TargetName="StateIcon" Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
-                    </DataTrigger>
-                    <DataTrigger Binding="{Binding State}" Value="Failure">
-                        <Setter TargetName="StateIcon" Property="Text" Value="&#xEA39;" />
-                        <Setter TargetName="StateIcon" Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" />
-                    </DataTrigger>
-                </DataTemplate.Triggers>
-            </DataTemplate>
-        </ResourceDictionary>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding LogPath}" Value="{x:Null}">
+                    <Setter TargetName="LogButton" Property="Visibility" Value="Hidden" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type local:PackageRow}">
+            <DockPanel ToolTip="{Binding Package.InstallerPath}">
+                <Border Width="36" Height="36" Margin="0,0,12,0" VerticalAlignment="Top" Background="{DynamicResource Sunken}" CornerRadius="8">
+                    <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="10" FontWeight="Bold"
+                               Foreground="{DynamicResource TextSecondary}" Text="{Binding Kind}" />
+                </Border>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock FontWeight="SemiBold" Text="{Binding Package.Name}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="StatusText" Margin="0,2,0,0" FontSize="12" Foreground="{DynamicResource TextTertiary}"
+                               Text="{Binding Status}" TextWrapping="Wrap" />
+                </StackPanel>
+            </DockPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding HasUpdate}" Value="True">
+                    <Setter TargetName="StatusText" Property="FontWeight" Value="SemiBold" />
+                    <Setter TargetName="StatusText" Property="Foreground" Value="{DynamicResource AccentText}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type local:ScheduleRow}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition />
+                    <ColumnDefinition Width="160" />
+                    <ColumnDefinition Width="140" />
+                    <ColumnDefinition Width="110" />
+                    <ColumnDefinition Width="34" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
+                    <TextBlock TextTrimming="CharacterEllipsis">
+                        <Run FontWeight="SemiBold" Text="{Binding PackageName, Mode=OneWay}" />
+                        <Run Foreground="{DynamicResource TextTertiary}" Text="{Binding Count, Mode=OneWay}" />
+                    </TextBlock>
+                    <TextBlock MaxHeight="64" Margin="0,2,0,0" Style="{StaticResource Hint}" Text="{Binding Detail}"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Detail}" />
+                </StackPanel>
+                <TextBlock Grid.Column="1" Style="{StaticResource Cell}" Text="{Binding Starts}" ToolTip="{Binding StartsExactly}" />
+                <Border x:Name="Pill" Grid.Column="2" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center"
+                        Background="{DynamicResource Sunken}" CornerRadius="6">
+                    <TextBlock x:Name="PillText" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}"
+                               Text="{Binding Status}" />
+                </Border>
+                <TextBlock Grid.Column="3" Style="{StaticResource Cell}" Text="{Binding Who}" ToolTip="{Binding CreatedBy}" />
+                <Button Grid.Column="4" AutomationProperties.Name="{Binding RemoveLabel}" Click="OnRemoveSchedule" Content="&#xE74D;"
+                        Style="{StaticResource IconButton}" ToolTip="{Binding RemoveLabel}" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Schedule.State}" Value="Running">
+                    <Setter TargetName="Pill" Property="Background" Value="{DynamicResource AccentSoft}" />
+                    <Setter TargetName="PillText" Property="Foreground" Value="{DynamicResource AccentText}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Schedule.State}" Value="Retrying">
+                    <Setter TargetName="Pill" Property="Background" Value="{DynamicResource AccentSoft}" />
+                    <Setter TargetName="PillText" Property="Foreground" Value="{DynamicResource AccentText}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Schedule.State}" Value="Ended">
+                    <Setter TargetName="Pill" Property="Background" Value="{DynamicResource WarnSoft}" />
+                    <Setter TargetName="PillText" Property="Foreground" Value="{DynamicResource Warn}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type local:HistoryRow}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="34" />
+                    <ColumnDefinition />
+                    <ColumnDefinition Width="150" />
+                    <ColumnDefinition Width="160" />
+                    <ColumnDefinition Width="110" />
+                    <ColumnDefinition Width="56" />
+                </Grid.ColumnDefinitions>
+                <Control HorizontalAlignment="Left" AutomationProperties.Name="{Binding Status}" Style="{StaticResource StateBadge}"
+                         ToolTip="{Binding Status}" />
+                <StackPanel Grid.Column="1" Margin="0,0,16,0" VerticalAlignment="Center">
+                    <TextBlock FontWeight="SemiBold" Text="{Binding PackageName}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock MaxHeight="64" Margin="0,2,0,0" Style="{StaticResource Hint}" Text="{Binding Message}"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Message}" />
+                </StackPanel>
+                <TextBlock Grid.Column="2" Style="{StaticResource Cell}" Text="{Binding Computer}" ToolTip="{Binding Computer}" />
+                <TextBlock Grid.Column="3" Style="{StaticResource Cell}" Text="{Binding Started}" ToolTip="{Binding StartedExactly}" />
+                <TextBlock Grid.Column="4" Style="{StaticResource Cell}" Text="{Binding Who}" ToolTip="{Binding StartedBy}" />
+                <Button x:Name="LogButton" Grid.Column="5" Padding="0" Click="OnOpenLog" Content="Log" Style="{StaticResource GhostButton}" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding LogPath}" Value="{x:Null}">
+                    <Setter TargetName="LogButton" Property="Visibility" Value="Hidden" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type local:ChangeRow}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition />
+                    <ColumnDefinition Width="160" />
+                    <ColumnDefinition Width="110" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Margin="0,0,24,0" VerticalAlignment="Center">
+                    <TextBlock FontWeight="SemiBold" Text="{Binding Subject}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock MaxHeight="64" Margin="0,2,0,0" Style="{StaticResource Hint}" Text="{Binding Description}"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding Description}" />
+                </StackPanel>
+                <TextBlock Grid.Column="1" Style="{StaticResource Cell}" Text="{Binding At}" ToolTip="{Binding AtExactly}" />
+                <TextBlock Grid.Column="2" Style="{StaticResource Cell}" Text="{Binding Who}" ToolTip="{Binding Account}" />
+            </Grid>
+        </DataTemplate>
     </Window.Resources>
 
     <Grid>
-    <!-- Covers the window instead of pushing its content around. -->
-    <StackPanel MaxWidth="460" HorizontalAlignment="Center" VerticalAlignment="Center">
-        <StackPanel.Style>
-            <Style TargetType="StackPanel">
-                <Style.Triggers>
-                    <DataTrigger Binding="{Binding IsConnected}" Value="True">
-                        <Setter Property="Visibility" Value="Collapsed" />
-                    </DataTrigger>
-                </Style.Triggers>
-            </Style>
-        </StackPanel.Style>
-        <TextBlock AutomationProperties.LiveSetting="Polite" FontSize="18" FontWeight="SemiBold"
-                   Foreground="{DynamicResource TextFillColorPrimaryBrush}" Text="{Binding ConnectionMessage}"
-                   TextAlignment="Center" TextWrapping="Wrap" />
-        <TextBlock Margin="0,12,0,0" FontSize="14" Style="{StaticResource Hint}" TextAlignment="Center"
-                   Text="{Binding ConnectionHint}" />
-    </StackPanel>
-    <TabControl x:Name="Tabs" Margin="16,8,16,16" Visibility="{Binding IsConnected, Converter={StaticResource VisibleIfTrue}}">
-        <TabItem Header="Deploy">
-            <Grid Margin="8,16,8,8">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="260" />
-                    <ColumnDefinition Width="24" />
-                    <ColumnDefinition />
-                </Grid.ColumnDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="216" />
+            <ColumnDefinition />
+        </Grid.ColumnDefinitions>
 
-                <DockPanel>
-                    <Grid DockPanel.Dock="Top">
-                        <Label VerticalAlignment="Center" Content="_Packages" FontWeight="SemiBold"
-                               Target="{Binding ElementName=PackageList}" />
-                        <Button HorizontalAlignment="Right" Click="OnAdd" Content="_Add…"
-                                Style="{StaticResource PressableButton}" />
-                    </Grid>
-                    <StackPanel Margin="0,16,0,0" DockPanel.Dock="Bottom">
-                        <DockPanel LastChildFill="False">
-                            <Button Click="OnCheckUpdates" Content="Check for _updates"
-                                    IsEnabled="{Binding CanCheckUpdates}" Style="{StaticResource PressableButton}" />
-                            <Button MinWidth="0" Click="OnUpdate" Content="Upda_te…" DockPanel.Dock="Right"
-                                    IsEnabled="{Binding SelectedRow.HasUpdate, FallbackValue=False}"
-                                    Style="{StaticResource PrimaryButton}" />
-                        </DockPanel>
-                        <!-- Room for two lines, so the list doesn't resize when the text changes. -->
-                        <TextBlock MinHeight="32" Style="{StaticResource Hint}" Text="{Binding UpdateMessage}" />
-                    </StackPanel>
-                    <StackPanel Margin="0,12,0,0" DockPanel.Dock="Bottom" IsEnabled="{Binding HasPackage}" Orientation="Horizontal">
-                        <Button Margin="0,0,8,0" Click="OnEdit" Content="_Edit…" Style="{StaticResource PressableButton}" />
-                        <Button Click="OnRemove" Content="_Remove…" Style="{StaticResource PressableButton}" />
-                    </StackPanel>
-                    <Grid Margin="0,12,0,0">
-                        <ListBox x:Name="PackageList" ItemsSource="{Binding Packages}"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                 SelectedItem="{Binding SelectedRow}">
-                            <ListBox.ItemTemplate>
-                                <DataTemplate>
-                                    <StackPanel ToolTip="{Binding Package.InstallerPath}">
-                                        <TextBlock Text="{Binding Package.Name}" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock x:Name="StatusText" Margin="0,2,0,0" FontSize="12" Opacity="0.8"
-                                                   Text="{Binding Status}" TextWrapping="Wrap" />
-                                    </StackPanel>
-                                    <DataTemplate.Triggers>
-                                        <DataTrigger Binding="{Binding HasUpdate}" Value="True">
-                                            <Setter TargetName="StatusText" Property="FontWeight" Value="SemiBold" />
-                                            <Setter TargetName="StatusText" Property="Opacity" Value="1" />
-                                        </DataTrigger>
-                                    </DataTemplate.Triggers>
-                                </DataTemplate>
-                            </ListBox.ItemTemplate>
-                        </ListBox>
-                        <TextBlock Margin="12" IsHitTestVisible="False" Text="Add a package to get started, or drop an MSI or EXE file here.">
-                            <TextBlock.Style>
-                                <Style BasedOn="{StaticResource Hint}" TargetType="TextBlock">
-                                    <Setter Property="Visibility" Value="Collapsed" />
+        <Border Background="{DynamicResource Sidebar}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0">
+            <DockPanel Margin="12" LastChildFill="False">
+                <StackPanel Height="28" Margin="8,2,0,0" DockPanel.Dock="Top" Orientation="Horizontal">
+                    <Image Width="22" Height="22" Source="{StaticResource Logo}" />
+                    <TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold" Text="Shell Out" />
+                </StackPanel>
+                <Button Height="52" Padding="10,0" HorizontalContentAlignment="Stretch" AutomationProperties.Name="Choose a server"
+                        Click="OnChooseServer" DockPanel.Dock="Bottom" Style="{StaticResource GhostButton}" ToolTip="{Binding ServerDetail}">
+                    <DockPanel>
+                        <Ellipse Width="8" Height="8" Margin="3,0,14,0">
+                            <Ellipse.Style>
+                                <Style TargetType="Ellipse">
+                                    <Setter Property="Fill" Value="{DynamicResource TextTertiary}" />
                                     <Style.Triggers>
-                                        <DataTrigger Binding="{Binding Packages.Count}" Value="0">
-                                            <Setter Property="Visibility" Value="Visible" />
+                                        <DataTrigger Binding="{Binding HasFailed}" Value="True">
+                                            <Setter Property="Fill" Value="{DynamicResource Bad}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                                            <Setter Property="Fill" Value="{DynamicResource Good}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
+                        </Ellipse>
+                        <TextBlock Margin="8,0,0,0" DockPanel.Dock="Right" FontSize="10" Foreground="{DynamicResource TextTertiary}"
+                                   Style="{StaticResource Icon}" Text="&#xE76C;" />
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Foreground="{DynamicResource Text}" Text="{Binding ServerName}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Margin="0,1,0,0" FontSize="12" FontWeight="Normal" Foreground="{DynamicResource TextTertiary}"
+                                       Text="{Binding ServerStatus}" />
+                        </StackPanel>
+                    </DockPanel>
+                </Button>
+            </DockPanel>
+        </Border>
+
+        <!-- Over the sidebar's empty middle, so the pages and their list stay one control. -->
+        <TabControl x:Name="Tabs" Grid.ColumnSpan="2" Visibility="{Binding IsConnected, Converter={StaticResource VisibleIfTrue}}">
+            <TabControl.Template>
+                <ControlTemplate TargetType="TabControl">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="216" />
+                            <ColumnDefinition />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="12,60,13,0" VerticalAlignment="Top" IsItemsHost="True"
+                                    KeyboardNavigation.DirectionalNavigation="Cycle" KeyboardNavigation.TabNavigation="Once" />
+                        <ContentPresenter x:Name="PART_SelectedContentHost" Grid.Column="1" Margin="32,40,32,28" ContentSource="SelectedContent" />
+                    </Grid>
+                </ControlTemplate>
+            </TabControl.Template>
+
+            <TabItem Header="Deploy" Tag="&#xE896;">
+                <DockPanel>
+                    <DockPanel Margin="0,0,0,20" DockPanel.Dock="Top" LastChildFill="False">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource PageTitle}" Text="Deploy" />
+                            <TextBlock Margin="0,4,0,0" FontSize="13" Style="{StaticResource Hint}" Text="{Binding UpdateMessage}" />
+                        </StackPanel>
+                        <Button VerticalAlignment="Bottom" Click="OnAdd" Content="_Add package" DockPanel.Dock="Right" Tag="&#xE710;" />
+                        <Button Margin="0,0,8,0" VerticalAlignment="Bottom" Click="OnCheckUpdates" Content="Check for _updates"
+                                DockPanel.Dock="Right" IsEnabled="{Binding CanCheckUpdates}" Tag="&#xE72C;" />
+                    </DockPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="288" />
+                            <ColumnDefinition Width="16" />
+                            <ColumnDefinition />
+                        </Grid.ColumnDefinitions>
+
+                        <Border Style="{StaticResource Card}">
+                            <Grid>
+                                <ListBox x:Name="PackageList" Padding="8" AutomationProperties.Name="Packages"
+                                         ItemsSource="{Binding Packages}" SelectedItem="{Binding SelectedRow}" />
+                                <Button Margin="12" Click="OnAdd">
+                                    <Button.Style>
+                                        <Style BasedOn="{StaticResource EmptyButton}" TargetType="Button">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Packages.Count}" Value="0">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel>
+                                        <TextBlock HorizontalAlignment="Center" Text="Add your first package" />
+                                        <TextBlock FontWeight="Normal" Style="{StaticResource Hint}" Text="Or drop an MSI or EXE here."
+                                                   TextAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+                        </Border>
+
+                        <Grid Grid.Column="2">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition />
+                            </Grid.RowDefinitions>
+                            <Border Padding="20,16,20,20" Style="{StaticResource Card}">
+                                <StackPanel>
+                                    <!-- Fixed height, so nothing below moves when another package is chosen. -->
+                                    <DockPanel Height="40" LastChildFill="True">
+                                        <StackPanel DockPanel.Dock="Right" IsEnabled="{Binding HasPackage}" Orientation="Horizontal">
+                                            <Button Margin="0,0,4,0" Click="OnUpdate" Content="Upda_te…" Style="{StaticResource SoftButton}"
+                                                    Visibility="{Binding SelectedRow.HasUpdate, Converter={StaticResource VisibleIfTrue}, FallbackValue=Collapsed}" />
+                                            <Button AutomationProperties.Name="Edit package" Click="OnEdit" Content="&#xE70F;"
+                                                    Style="{StaticResource IconButton}" ToolTip="Edit package" />
+                                            <Button Margin="0,0,-8,0" AutomationProperties.Name="Remove package" Click="OnRemove"
+                                                    Content="&#xE74D;" Style="{StaticResource IconButton}" ToolTip="Remove package" />
+                                        </StackPanel>
+                                        <TextBlock Margin="0,0,16,0" VerticalAlignment="Center" FontSize="18" Style="{StaticResource Heading}"
+                                                   Text="{Binding SelectedRow.Package.Name, FallbackValue='No package chosen'}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </DockPanel>
+                                    <Label Margin="0,12,0,6" Content="_Computers" Style="{StaticResource FieldLabel}"
+                                           Target="{Binding ElementName=ComputersBox}" />
+                                    <TextBox x:Name="ComputersBox" Height="92" Padding="8,7" AcceptsReturn="True"
+                                             IsEnabled="{Binding IsIdle}" Text="{Binding Computers, UpdateSourceTrigger=PropertyChanged}"
+                                             VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" />
+                                    <TextBlock Style="{StaticResource Hint}" Text="One per line, or separated by commas." />
+                                    <DockPanel Margin="0,16,0,0" LastChildFill="False">
+                                        <CheckBox VerticalAlignment="Center" Content="Re_install if already installed"
+                                                  IsChecked="{Binding Force}" IsEnabled="{Binding IsIdle}" />
+                                        <Button MinWidth="140" Click="OnDeploy" Content="{Binding DeployLabel}" DockPanel.Dock="Right"
+                                                IsEnabled="{Binding CanDeploy}" Style="{StaticResource PrimaryButton}" />
+                                        <Button Margin="0,0,8,0" Click="OnSchedule" Content="Sc_hedule…" DockPanel.Dock="Right"
+                                                IsEnabled="{Binding CanSchedule}" />
+                                    </DockPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Row="1" Margin="0,16,0,0" Style="{StaticResource Card}">
+                                <Grid>
+                                    <DockPanel>
+                                        <DockPanel.Style>
+                                            <Style TargetType="DockPanel">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Targets.Count}" Value="0">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </DockPanel.Style>
+                                        <!-- Fixed height, so the list doesn't move when a button appears. -->
+                                        <DockPanel Height="50" Margin="20,0,16,0" DockPanel.Dock="Top">
+                                            <Button VerticalAlignment="Center" Click="OnCancel" Content="Cancel" DockPanel.Dock="Right"
+                                                    Visibility="{Binding IsRunning, Converter={StaticResource VisibleIfTrue}}" />
+                                            <Button VerticalAlignment="Center" Click="OnRetry" Content="Re_try failed" DockPanel.Dock="Right"
+                                                    Visibility="{Binding CanRetry, Converter={StaticResource VisibleIfTrue}}" />
+                                            <TextBlock x:Name="SummaryText" Margin="0,0,16,0" VerticalAlignment="Center" FontWeight="SemiBold"
+                                                       AutomationProperties.LiveSetting="Polite" Text="{Binding Summary}"
+                                                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Summary}" />
+                                        </DockPanel>
+                                        <ProgressBar Margin="20,0,20,14" AutomationProperties.Name="PCs finished" DockPanel.Dock="Top"
+                                                     Maximum="1" Value="{Binding Progress, Mode=OneWay}" />
+                                        <ScrollViewer Focusable="False">
+                                            <ItemsControl Focusable="False" ItemsSource="{Binding Targets}" />
+                                        </ScrollViewer>
+                                    </DockPanel>
+                                    <TextBlock>
+                                        <Run Text="Each PC's progress shows here. You can close this window while it runs." />
+                                        <LineBreak />
+                                        <Run Text="{Binding AccountMessage, Mode=OneWay}" />
+                                        <TextBlock.Style>
+                                            <Style BasedOn="{StaticResource EmptyText}" TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Targets.Count}" Value="0">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Grid>
+                            </Border>
+                        </Grid>
+                    </Grid>
+                </DockPanel>
+            </TabItem>
+
+            <TabItem x:Name="ScheduledTab" Tag="&#xE787;">
+                <TabItem.Header>
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Right" FontSize="12" Foreground="{DynamicResource TextTertiary}" Text="{Binding Schedules.Count}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Schedules.Count}" Value="0">
+                                            <Setter Property="Visibility" Value="Collapsed" />
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
                             </TextBlock.Style>
                         </TextBlock>
-                    </Grid>
-                </DockPanel>
-
-                <Grid Grid.Column="2">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition />
-                    </Grid.RowDefinitions>
-                    <Label Content="_Computers" Style="{StaticResource FieldLabel}" FontWeight="SemiBold"
-                           Target="{Binding ElementName=ComputersBox}" />
-                    <TextBox x:Name="ComputersBox" Grid.Row="1" Height="110" AcceptsReturn="True"
-                             IsEnabled="{Binding IsIdle}"
-                             Text="{Binding Computers, UpdateSourceTrigger=PropertyChanged}"
-                             VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" />
-                    <Grid Grid.Row="2" Margin="0,8,0,16">
-                        <StackPanel HorizontalAlignment="Left">
-                            <TextBlock Style="{StaticResource Hint}" Margin="0" Text="One per line, or separated by commas." />
-                            <CheckBox Margin="0,4,0,0" Content="Re_install if already installed"
-                                      IsChecked="{Binding Force}" IsEnabled="{Binding IsIdle}" />
-                        </StackPanel>
-                        <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top" Orientation="Horizontal">
-                            <Button Margin="0,0,8,0" Click="OnCancel" Content="Cancel"
-                                    Style="{StaticResource PressableButton}"
-                                    Visibility="{Binding IsRunning, Converter={StaticResource VisibleIfTrue}}" />
-                            <Button Margin="0,0,8,0" Click="OnSchedule" Content="Sc_hedule…" IsEnabled="{Binding CanSchedule}"
-                                    Style="{StaticResource PressableButton}" />
-                            <Button Click="OnDeploy" Content="{Binding DeployLabel}" IsEnabled="{Binding CanDeploy}"
-                                    Style="{StaticResource PrimaryButton}" />
-                        </StackPanel>
-                    </Grid>
-                    <Border Grid.Row="3" Padding="16,12" BorderThickness="1" CornerRadius="8"
-                            Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
-                            BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}">
-                        <DockPanel>
-                            <!-- Fixed height, so the list doesn't move when the button appears. -->
-                            <Grid Height="34" Margin="0,0,12,8" DockPanel.Dock="Top">
-                            <Button HorizontalAlignment="Right" Click="OnRetry" Content="Re_try failed"
-                                    Style="{StaticResource PressableButton}"
-                                    Visibility="{Binding CanRetry, Converter={StaticResource VisibleIfTrue}}" />
-                            <TextBlock x:Name="SummaryText" Margin="0,0,130,0" VerticalAlignment="Center"
-                                       AutomationProperties.LiveSetting="Polite" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                                       Text="{Binding Summary}" TextTrimming="CharacterEllipsis">
+                        <TextBlock Text="Scheduled" />
+                    </DockPanel>
+                </TabItem.Header>
+                <DockPanel>
+                    <StackPanel Margin="0,0,0,20" DockPanel.Dock="Top">
+                        <TextBlock Style="{StaticResource PageTitle}" Text="Scheduled" />
+                        <TextBlock Margin="0,4,0,0" FontSize="13" Style="{StaticResource Hint}"
+                                   Text="The server starts these on time, even if nobody is signed in. Finished ones move to History." />
+                    </StackPanel>
+                    <Border Style="{StaticResource Card}">
+                        <Grid>
+                            <DockPanel>
+                                <Border Style="{StaticResource TableHeader}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition />
+                                            <ColumnDefinition Width="160" />
+                                            <ColumnDefinition Width="140" />
+                                            <ColumnDefinition Width="144" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Style="{StaticResource ColumnHeader}" Text="Package" />
+                                        <TextBlock Grid.Column="1" Style="{StaticResource ColumnHeader}" Text="Starts" />
+                                        <TextBlock Grid.Column="2" Style="{StaticResource ColumnHeader}" Text="Status" />
+                                        <TextBlock Grid.Column="3" Style="{StaticResource ColumnHeader}" Text="Created by" />
+                                    </Grid>
+                                </Border>
+                                <ListBox x:Name="ScheduleList" AutomationProperties.Name="Scheduled deployments"
+                                         ItemContainerStyle="{StaticResource TableRow}" ItemsSource="{Binding Schedules}" />
+                            </DockPanel>
+                            <TextBlock Text="Nothing is scheduled. To add something, choose Schedule on the Deploy page.">
                                 <TextBlock.Style>
-                                    <Style TargetType="TextBlock">
+                                    <Style BasedOn="{StaticResource EmptyText}" TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
                                         <Style.Triggers>
-                                            <DataTrigger Binding="{Binding Targets.Count}" Value="0">
-                                                <Setter Property="Visibility" Value="Collapsed" />
+                                            <DataTrigger Binding="{Binding Schedules.Count}" Value="0">
+                                                <Setter Property="Visibility" Value="Visible" />
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
                                 </TextBlock.Style>
                             </TextBlock>
-                            </Grid>
-                            <Grid>
-                                <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto">
-                                    <ItemsControl Margin="0,0,12,0" Focusable="False" ItemsSource="{Binding Targets}" />
-                                </ScrollViewer>
-                                <TextBlock MaxWidth="420" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center">
-                                    <Run Text="Each PC's progress will show here. You can close this window while it runs." />
-                                    <LineBreak /><LineBreak />
-                                    <Run Text="{Binding AccountMessage, Mode=OneWay}" />
-                                    <TextBlock.Style>
-                                        <Style BasedOn="{StaticResource Hint}" TargetType="TextBlock">
-                                            <Setter Property="Visibility" Value="Collapsed" />
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding Targets.Count}" Value="0">
-                                                    <Setter Property="Visibility" Value="Visible" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </TextBlock.Style>
-                                </TextBlock>
-                            </Grid>
-                        </DockPanel>
+                        </Grid>
                     </Border>
-                </Grid>
-            </Grid>
-        </TabItem>
+                </DockPanel>
+            </TabItem>
 
-        <TabItem x:Name="ScheduledTab" Header="{Binding SchedulesLabel}">
-            <DockPanel Margin="8,16,8,8">
-                <Grid MinHeight="52" Margin="0,12,0,0" DockPanel.Dock="Bottom">
-                    <TextBlock Margin="0,0,120,0" VerticalAlignment="Center" Style="{StaticResource Hint}"
-                               Text="{Binding SelectedSchedule.Detail}" />
-                    <Button HorizontalAlignment="Right" VerticalAlignment="Center" Click="OnRemoveSchedule" Content="_Remove…"
-                            IsEnabled="{Binding HasItems, ElementName=ScheduleList}" Style="{StaticResource PressableButton}" />
-                </Grid>
-                <Grid>
-                    <ListView x:Name="ScheduleList" AutomationProperties.Name="Scheduled deployments" ItemsSource="{Binding Schedules}"
-                              SelectedItem="{Binding SelectedSchedule}" SelectionMode="Single">
-                        <ListView.View>
-                            <GridView>
-                                <GridViewColumn Width="200" DisplayMemberBinding="{Binding Starts}" Header="Starts" />
-                                <GridViewColumn Width="210" DisplayMemberBinding="{Binding PackageName}" Header="Package" />
-                                <GridViewColumn Width="130" DisplayMemberBinding="{Binding Computers}" Header="Computers" />
-                                <GridViewColumn Width="140" DisplayMemberBinding="{Binding Status}" Header="Status" />
-                                <GridViewColumn Width="190" DisplayMemberBinding="{Binding CreatedBy}" Header="Created by" />
-                            </GridView>
-                        </ListView.View>
-                    </ListView>
-                    <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"
-                               Text="Nothing is scheduled. Finished deployments move to History.">
-                        <TextBlock.Style>
-                            <Style BasedOn="{StaticResource Hint}" TargetType="TextBlock">
-                                <Setter Property="Visibility" Value="Collapsed" />
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding Schedules.Count}" Value="0">
-                                        <Setter Property="Visibility" Value="Visible" />
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </TextBlock.Style>
-                    </TextBlock>
-                </Grid>
-            </DockPanel>
-        </TabItem>
+            <TabItem Header="History" Tag="&#xE81C;">
+                <DockPanel>
+                    <StackPanel Margin="0,0,0,20" DockPanel.Dock="Top">
+                        <TextBlock Style="{StaticResource PageTitle}" Text="History" />
+                        <TextBlock Margin="0,4,0,0" FontSize="13" Style="{StaticResource Hint}" Text="The result for each PC." />
+                    </StackPanel>
+                    <Border Style="{StaticResource Card}">
+                        <Grid>
+                            <DockPanel>
+                                <Border Style="{StaticResource TableHeader}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="34" />
+                                            <ColumnDefinition />
+                                            <ColumnDefinition Width="150" />
+                                            <ColumnDefinition Width="160" />
+                                            <ColumnDefinition Width="166" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="1" Style="{StaticResource ColumnHeader}" Text="Package" />
+                                        <TextBlock Grid.Column="2" Style="{StaticResource ColumnHeader}" Text="Computer" />
+                                        <TextBlock Grid.Column="3" Style="{StaticResource ColumnHeader}" Text="Started" />
+                                        <TextBlock Grid.Column="4" Style="{StaticResource ColumnHeader}" Text="Started by" />
+                                    </Grid>
+                                </Border>
+                                <ListBox x:Name="HistoryList" AutomationProperties.Name="Deployment history"
+                                         ItemContainerStyle="{StaticResource TableRow}" ItemsSource="{Binding History}" />
+                            </DockPanel>
+                            <TextBlock Text="Nothing has been deployed yet.">
+                                <TextBlock.Style>
+                                    <Style BasedOn="{StaticResource EmptyText}" TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding History.Count}" Value="0">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+                    </Border>
+                </DockPanel>
+            </TabItem>
 
-        <TabItem Header="History">
-            <DockPanel Margin="8,16,8,8">
-                <Grid Margin="0,12,0,0" DockPanel.Dock="Bottom">
-                    <TextBlock VerticalAlignment="Center" Style="{StaticResource Hint}" Margin="0,0,120,0"
-                               Text="{Binding SelectedItem.Message, ElementName=HistoryList}" />
-                    <Button HorizontalAlignment="Right" Click="OnOpenHistoryLog" Content="Open _log">
-                        <Button.Style>
-                            <Style BasedOn="{StaticResource PressableButton}" TargetType="Button">
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding SelectedItem.LogPath, ElementName=HistoryList, TargetNullValue=''}" Value="">
-                                        <Setter Property="IsEnabled" Value="False" />
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding SelectedItem, ElementName=HistoryList}" Value="{x:Null}">
-                                        <Setter Property="IsEnabled" Value="False" />
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Button.Style>
-                    </Button>
-                </Grid>
-                <ListView x:Name="HistoryList" AutomationProperties.Name="Deployment history"
-                          ItemsSource="{Binding History}" MouseDoubleClick="OnOpenHistoryLog" SelectionMode="Single">
-                    <ListView.View>
-                        <GridView>
-                            <GridViewColumn Width="170" DisplayMemberBinding="{Binding Started}" Header="Started" />
-                            <GridViewColumn Width="210" DisplayMemberBinding="{Binding PackageName}" Header="Package" />
-                            <GridViewColumn Width="150" DisplayMemberBinding="{Binding Computer}" Header="Computer" />
-                            <GridViewColumn Width="140" DisplayMemberBinding="{Binding Status}" Header="Result" />
-                            <GridViewColumn Width="190" DisplayMemberBinding="{Binding StartedBy}" Header="Started by" />
-                        </GridView>
-                    </ListView.View>
-                </ListView>
-            </DockPanel>
-        </TabItem>
+            <TabItem Header="Changes" Tag="&#xE70F;">
+                <DockPanel>
+                    <StackPanel Margin="0,0,0,20" DockPanel.Dock="Top">
+                        <TextBlock Style="{StaticResource PageTitle}" Text="Changes" />
+                        <TextBlock Margin="0,4,0,0" FontSize="13" Style="{StaticResource Hint}" Text="Who changed packages and schedules on this server." />
+                    </StackPanel>
+                    <Border Style="{StaticResource Card}">
+                        <Grid>
+                            <DockPanel>
+                                <Border Style="{StaticResource TableHeader}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition />
+                                            <ColumnDefinition Width="160" />
+                                            <ColumnDefinition Width="110" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Style="{StaticResource ColumnHeader}" Text="Change" />
+                                        <TextBlock Grid.Column="1" Style="{StaticResource ColumnHeader}" Text="When" />
+                                        <TextBlock Grid.Column="2" Style="{StaticResource ColumnHeader}" Text="Who" />
+                                    </Grid>
+                                </Border>
+                                <ListBox x:Name="ChangeList" AutomationProperties.Name="Changes to packages and schedules"
+                                         ItemContainerStyle="{StaticResource TableRow}" ItemsSource="{Binding Changes}" />
+                            </DockPanel>
+                            <TextBlock Text="No changes yet.">
+                                <TextBlock.Style>
+                                    <Style BasedOn="{StaticResource EmptyText}" TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Changes.Count}" Value="0">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+                    </Border>
+                </DockPanel>
+            </TabItem>
+        </TabControl>
 
-        <TabItem Header="Changes">
-            <DockPanel Margin="8,16,8,8">
-                <!-- Fixed height, so the list doesn't move. Scrolls because a change can be long. -->
-                <ScrollViewer Height="72" Margin="0,12,0,0" DockPanel.Dock="Bottom" VerticalScrollBarVisibility="Auto">
-                    <TextBlock Margin="0" Style="{StaticResource Hint}" Text="{Binding SelectedItem.Description, ElementName=ChangeList}" />
-                </ScrollViewer>
-                <ListView x:Name="ChangeList" AutomationProperties.Name="Changes to packages and schedules"
-                          ItemsSource="{Binding Changes}" SelectionMode="Single">
-                    <ListView.View>
-                        <GridView>
-                            <GridViewColumn Width="170" DisplayMemberBinding="{Binding At}" Header="When" />
-                            <GridViewColumn Width="190" DisplayMemberBinding="{Binding Account}" Header="Who" />
-                            <GridViewColumn Width="190" DisplayMemberBinding="{Binding Subject}" Header="Package" />
-                            <GridViewColumn Width="340" DisplayMemberBinding="{Binding Description}" Header="Change" />
-                        </GridView>
-                    </ListView.View>
-                </ListView>
-            </DockPanel>
-        </TabItem>
-    </TabControl>
-    <!-- Beside the tabs, and still there when disconnected. -->
-    <Button Margin="0,6,40,0" HorizontalAlignment="Right" VerticalAlignment="Top" Click="OnChooseServer"
-            Content="{Binding ServerLabel}" Style="{StaticResource PressableButton}" />
+        <!-- Takes the place of the pages while there's no connection. -->
+        <StackPanel Grid.Column="1" MaxWidth="440" Margin="32" HorizontalAlignment="Center" VerticalAlignment="Center">
+            <StackPanel.Style>
+                <Style TargetType="StackPanel">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsConnected}" Value="True">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </StackPanel.Style>
+            <TextBlock AutomationProperties.LiveSetting="Polite" FontSize="18" Style="{StaticResource Heading}"
+                       Text="{Binding ConnectionMessage}" TextAlignment="Center" TextWrapping="Wrap" />
+            <TextBlock Margin="0,10,0,20" FontSize="13" LineHeight="20" Style="{StaticResource Hint}" Text="{Binding ConnectionHint}"
+                       TextAlignment="Center" Visibility="{Binding HasFailed, Converter={StaticResource VisibleIfTrue}}" />
+            <Button HorizontalAlignment="Center" Click="OnChooseServer" Content="Choose a server…"
+                    Visibility="{Binding HasFailed, Converter={StaticResource VisibleIfTrue}}" />
+        </StackPanel>
     </Grid>
-</Window>
+</local:AppWindow>

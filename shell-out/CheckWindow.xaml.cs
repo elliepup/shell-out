@@ -6,7 +6,7 @@ using ShellOut.Core;
 namespace shell_out;
 
 /// <summary>Adds or edits a check. <see cref="Check"/> holds the result if the dialog returns true.</summary>
-public partial class CheckWindow : Window
+public partial class CheckWindow : AppWindow
 {
     // The lists in the XAML are in the same order as the enums they set.
     public CheckWindow(Check check)

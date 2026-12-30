@@ -7,7 +7,7 @@ namespace shell_out;
 /// Shows an install log. Built in because opening the default app for .log files
 /// can be denied when this app runs under a separate admin account.
 /// </summary>
-public partial class LogWindow : Window
+public partial class LogWindow : AppWindow
 {
     /// <param name="path">Where the log is on the server.</param>
     public LogWindow(string path, string text)

@@ -41,7 +41,7 @@ ShellOut.Server.exe remote on
 ```
 
 Leave out `--from` to start fresh. Choose the service's account as above, then restart the service. In the app, choose
-**Server** at the top and enter the server's name.
+the server at the bottom left and enter the server's name.
 
 Connections use Windows file sharing (TCP 445) and Kerberos, and the server refuses NTLM. They're signed, so they can't
 be changed on the way, but only encrypted if file sharing on the server is set to encrypt.

@@ -10,7 +10,7 @@ namespace shell_out;
 /// Works for updates, and for new packages that don't have an installer yet.
 /// <see cref="Package"/> holds the updated package if the dialog returns true.
 /// </summary>
-public partial class UpdateWindow : Window
+public partial class UpdateWindow : AppWindow
 {
     private readonly ServerClient _server;
     private readonly CancellationTokenSource _cancel = new();
@@ -23,7 +23,6 @@ public partial class UpdateWindow : Window
         Package = package;
         _server = server;
         Title = $"{(IsNew ? "Get" : "Update")} {package.Name}";
-        VersionText.Text = package.Name;
     }
 
     public Package Package { get; private set; }
@@ -39,8 +38,8 @@ public partial class UpdateWindow : Window
         {
             _release = await _server.GetLatestAsync(Package, _cancel.Token);
             VersionText.Text = IsNew
-                ? $"{Package.Name} {_release.Version}"
-                : $"{Package.Name}: {(Package.Version == "" ? "unknown version" : Package.Version)} to {_release.Version}";
+                ? $"Version {_release.Version}"
+                : $"{(Package.Version == "" ? "Unknown version" : Package.Version)} \u2192 {_release.Version}";
             var checks = Package.Checks.Count(c => AppRelease.FollowsVersion(c, Package));
             ChecksText.Text = checks == 0 ? "" : $"{checks} of this package's checks will look for {_release.Version} instead.";
             Choices.IsEnabled = true;
@@ -76,10 +75,8 @@ public partial class UpdateWindow : Window
             await DownloadAsync(_release, installer);
             return;
         }
-        if (!installer.IsMsi && OptionsBox.Text.Trim() == "" && MessageBox.Show(this,
-                "This EXE has no silent option. If it shows a window, nobody will see it, and the deployment " +
-                "will wait until it times out.\n\nUse it anyway?",
-                Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+        if (!installer.IsMsi && OptionsBox.Text.Trim() == "" && !MessageWindow.Ask(this, "Use it without a silent option?",
+                "If this EXE shows a window, nobody will see it, and the deployment will wait until it times out.", "Use anyway"))
             return;
         Package = _release.ApplyTo(Package, installer, _downloaded, OptionsBox.Text.Trim());
         DialogResult = true;
