@@ -1,0 +1,134 @@
+using System.Collections.Concurrent;
+using Microsoft.Data.Sqlite;
+using ShellOut.Core;
+using Xunit;
+
+namespace ShellOut.Tests;
+
+public sealed class BatchDeployerTests : IDisposable
+{
+    private static readonly Package SevenZip = new(0, "7-Zip", @"C:\7z.msi", "ALLUSERS=1");
+    private readonly string _path = Path.Combine(Path.GetTempPath(), $"shellout-test-{Guid.NewGuid():N}.db");
+    private readonly Store _store;
+
+    public BatchDeployerTests() => _store = new Store(_path);
+
+    public void Dispose()
+    {
+        SqliteConnection.ClearAllPools();
+        File.Delete(_path);
+    }
+
+    [Fact]
+    public void ParsesAndDeduplicatesComputers() =>
+        Assert.Equal(["PC-1", "PC-2", "PC-3"], BatchDeployer.ParseComputers("PC-1, pc-1;PC-2\r\n\r\n  PC-3 "));
+
+    [Fact]
+    public void SavesUpdatesAndDeletesPackages()
+    {
+        var saved = _store.SavePackage(SevenZip);
+        Assert.NotEqual(0, saved.Id);
+
+        _store.SavePackage(saved with { Name = "7-Zip 25" });
+        Assert.Equal([saved with { Name = "7-Zip 25" }], new Store(_path).GetPackages());
+
+        _store.DeletePackage(saved.Id);
+        Assert.Empty(_store.GetPackages());
+    }
+
+    [Theory]
+    [InlineData(0, DeploymentStatus.Succeeded)]
+    [InlineData(3010, DeploymentStatus.RebootRequired)]
+    [InlineData(1603, DeploymentStatus.Failed)]
+    public async Task RecordsExitCode(int code, DeploymentStatus expected)
+    {
+        await Run((_, _, _) => Task.FromResult(new DeployResult(code, "a.log", null)), "PC-1");
+
+        var entry = Assert.Single(_store.GetHistory());
+        Assert.Equal(("7-Zip", "PC-1"), (entry.PackageName, entry.Computer));
+        Assert.Equal((expected, code, "a.log"), (entry.Result.Status, entry.Result.ExitCode, entry.Result.LogPath));
+        Assert.True(entry.FinishedAt >= entry.StartedAt);
+    }
+
+    [Fact]
+    public async Task OneFailureDoesNotStopOthers()
+    {
+        var results = await Run((request, _, _) => request.Computer switch
+        {
+            "OFF" => throw new DeployException("didn't respond"),
+            "LOST" => throw new DeployException("no result") { MayStillBeRunning = true },
+            "ODD" => throw new InvalidOperationException("unexpected"),
+            _ => Task.FromResult(new DeployResult(0, null, null))
+        }, "OFF", "LOST", "ODD", "GOOD");
+
+        Assert.Equal(DeploymentStatus.Failed, results["OFF"].Status);
+        Assert.Equal(DeploymentStatus.Unknown, results["LOST"].Status);
+        Assert.Equal(DeploymentStatus.Failed, results["ODD"].Status);
+        Assert.Equal(DeploymentStatus.Succeeded, results["GOOD"].Status);
+        Assert.Equal(4, _store.GetHistory().Count);
+    }
+
+    [Fact]
+    public async Task LimitsParallelDeployments()
+    {
+        int running = 0, peak = 0;
+        var gate = new object();
+        var results = await Run(async (_, _, _) =>
+        {
+            lock (gate) peak = Math.Max(peak, ++running);
+            await Task.Delay(50);
+            lock (gate) running--;
+            return new DeployResult(0, null, null);
+        }, Enumerable.Range(1, 30).Select(i => $"PC-{i}").ToArray());
+
+        Assert.Equal(30, results.Count);
+        Assert.InRange(peak, 2, BatchDeployer.MaxParallel);
+    }
+
+    [Fact]
+    public async Task CancellingSkipsWaitingComputers()
+    {
+        using var cancel = new CancellationTokenSource();
+        var started = 0;
+        var results = await Run(async (_, _, token) =>
+        {
+            if (Interlocked.Increment(ref started) == BatchDeployer.MaxParallel) cancel.Cancel();
+            await Task.Delay(Timeout.Infinite, token);
+            return new DeployResult(0, null, null);
+        }, cancel.Token, Enumerable.Range(1, 20).Select(i => $"PC-{i}").ToArray());
+
+        Assert.Equal(20, results.Count);
+        Assert.All(results.Values, r => Assert.Equal(DeploymentStatus.Cancelled, r.Status));
+        Assert.Equal(BatchDeployer.MaxParallel, started);
+        // Only PCs we actually started on belong in the history.
+        Assert.Equal(BatchDeployer.MaxParallel, _store.GetHistory().Count);
+    }
+
+    [Fact]
+    public void LeavesLocalAndNetworkPathsAlone()
+    {
+        Assert.Equal(@"C:\apps\a.msi", NetworkPath.ToUnc(@"C:\apps\a.msi"));
+        Assert.Equal(@"\\server\apps\a.msi", NetworkPath.ToUnc(@"\\server\apps\a.msi"));
+    }
+
+    private Task<ConcurrentDictionary<string, TargetResult>> Run(DeployFunction deploy, params string[] computers) =>
+        Run(deploy, CancellationToken.None, computers);
+
+    private async Task<ConcurrentDictionary<string, TargetResult>> Run(DeployFunction deploy,
+        CancellationToken cancel, params string[] computers)
+    {
+        var results = new ResultCollector();
+        await new BatchDeployer(_store, deploy).RunAsync(SevenZip, computers, results, cancel);
+        return results.Results;
+    }
+
+    private sealed class ResultCollector : IProgress<TargetUpdate>
+    {
+        public ConcurrentDictionary<string, TargetResult> Results { get; } = new();
+
+        public void Report(TargetUpdate value)
+        {
+            if (value.Result is not null) Assert.True(Results.TryAdd(value.Computer, value.Result));
+        }
+    }
+}

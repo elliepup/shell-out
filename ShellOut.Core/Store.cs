@@ -1,0 +1,133 @@
+using Microsoft.Data.Sqlite;
+
+namespace ShellOut.Core;
+
+/// <param name="Id">0 until the package is saved.</param>
+public sealed record Package(long Id, string Name, string MsiPath, string Arguments);
+
+// Stored in the database by name, so don't rename these.
+public enum DeploymentStatus { Running, Succeeded, RebootRequired, Failed, Cancelled, Unknown }
+
+public sealed record TargetResult(DeploymentStatus Status, string Message, int? ExitCode = null, string? LogPath = null);
+
+public sealed record HistoryEntry(string PackageName, string Computer, DateTimeOffset StartedAt,
+    DateTimeOffset? FinishedAt, TargetResult Result);
+
+/// <summary>Saves packages and deployment history in a SQLite file. Safe to use from several threads.</summary>
+public sealed class Store
+{
+    // SQLite allows one writer at a time and can fail, rather than wait, when several start together.
+    private readonly Lock _lock = new();
+    private readonly string _connectionString;
+
+    /// <summary>
+    /// Kept in the user's own profile because packages run as SYSTEM on other PCs,
+    /// so other users of this PC must not be able to edit them.
+    /// </summary>
+    public static string DefaultPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShellOut", "shellout.db");
+
+    public Store(string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        _connectionString = new SqliteConnectionStringBuilder { DataSource = path }.ToString();
+        Execute("""
+            CREATE TABLE IF NOT EXISTS packages (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                msi_path TEXT NOT NULL,
+                arguments TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS deployments (
+                id INTEGER PRIMARY KEY,
+                package_name TEXT NOT NULL,
+                msi_path TEXT NOT NULL,
+                arguments TEXT NOT NULL,
+                computer TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                status TEXT NOT NULL,
+                exit_code INTEGER,
+                message TEXT NOT NULL,
+                log_path TEXT);
+            """);
+    }
+
+    public List<Package> GetPackages() => Query(
+        "SELECT id, name, msi_path, arguments FROM packages ORDER BY name COLLATE NOCASE, id",
+        r => new Package(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3)));
+
+    /// <summary>Adds the package, or updates it if it already has an ID.</summary>
+    public Package SavePackage(Package package)
+    {
+        if (package.Id == 0)
+            return package with
+            {
+                Id = Query("INSERT INTO packages (name, msi_path, arguments) VALUES ($name, $msi, $args) RETURNING id",
+                    r => r.GetInt64(0), ("$name", package.Name), ("$msi", package.MsiPath), ("$args", package.Arguments))[0]
+            };
+
+        Execute("UPDATE packages SET name = $name, msi_path = $msi, arguments = $args WHERE id = $id",
+            ("$name", package.Name), ("$msi", package.MsiPath), ("$args", package.Arguments), ("$id", package.Id));
+        return package;
+    }
+
+    /// <summary>Deletes the package. Its deployment history is kept.</summary>
+    public void DeletePackage(long id) => Execute("DELETE FROM packages WHERE id = $id", ("$id", id));
+
+    /// <summary>Records the start, so there is still a trace if the app closes before the result.</summary>
+    /// <returns>The ID to pass to <see cref="FinishDeployment"/>.</returns>
+    public long StartDeployment(Package package, string computer) => Query("""
+        INSERT INTO deployments (package_name, msi_path, arguments, computer, started_at, status, message)
+        VALUES ($name, $msi, $args, $computer, $now, $status, '') RETURNING id
+        """,
+        r => r.GetInt64(0), ("$name", package.Name), ("$msi", package.MsiPath), ("$args", package.Arguments),
+        ("$computer", computer), ("$now", Now()), ("$status", nameof(DeploymentStatus.Running)))[0];
+
+    public void FinishDeployment(long id, TargetResult result) => Execute("""
+        UPDATE deployments SET finished_at = $now, status = $status, exit_code = $code,
+            message = $message, log_path = $log WHERE id = $id
+        """,
+        ("$now", Now()), ("$status", result.Status.ToString()), ("$code", result.ExitCode),
+        ("$message", result.Message), ("$log", result.LogPath), ("$id", id));
+
+    /// <summary>Newest first.</summary>
+    public List<HistoryEntry> GetHistory(int limit = 500) => Query("""
+        SELECT package_name, computer, started_at, finished_at, status, message, exit_code, log_path
+        FROM deployments ORDER BY id DESC LIMIT $limit
+        """,
+        r => new HistoryEntry(r.GetString(0), r.GetString(1), r.GetDateTimeOffset(2),
+            r.IsDBNull(3) ? null : r.GetDateTimeOffset(3),
+            new TargetResult(Enum.Parse<DeploymentStatus>(r.GetString(4)), r.GetString(5),
+                r.IsDBNull(6) ? null : r.GetInt32(6), r.IsDBNull(7) ? null : r.GetString(7))),
+        ("$limit", limit));
+
+    private static string Now() => DateTimeOffset.UtcNow.ToString("O");
+
+    private void Execute(string sql, params (string, object?)[] parameters)
+    {
+        using var held = _lock.EnterScope();
+        using var connection = new SqliteConnection(_connectionString);
+        using var command = Prepare(connection, sql, parameters);
+        command.ExecuteNonQuery();
+    }
+
+    private List<T> Query<T>(string sql, Func<SqliteDataReader, T> read, params (string, object?)[] parameters)
+    {
+        using var held = _lock.EnterScope();
+        using var connection = new SqliteConnection(_connectionString);
+        using var command = Prepare(connection, sql, parameters);
+        using var reader = command.ExecuteReader();
+        var rows = new List<T>();
+        while (reader.Read()) rows.Add(read(reader));
+        return rows;
+    }
+
+    private static SqliteCommand Prepare(SqliteConnection connection, string sql, (string, object?)[] parameters)
+    {
+        connection.Open();
+        var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var (name, value) in parameters) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        return command;
+    }
+}

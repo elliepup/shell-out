@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
@@ -6,9 +7,7 @@ using ShellOut.Core;
 
 namespace shell_out;
 
-public enum StepState { Pending, Active, Done, Failed }
-
-public enum Outcome { None, Success, Warning, Failure }
+public enum TargetState { Waiting, Running, Success, Warning, Failure }
 
 public abstract class Observable : INotifyPropertyChanged
 {
@@ -24,40 +23,111 @@ public abstract class Observable : INotifyPropertyChanged
     protected void Notify(string? name) => PropertyChanged?.Invoke(this, new(name));
 }
 
-public sealed class DeployStep(string name) : Observable
+/// <summary>One PC in the current deployment.</summary>
+public sealed class TargetRow(string computer) : Observable
 {
-    private StepState _state;
-    private string _detail = "";
+    private readonly Stopwatch _installTime = new();
+    private TargetState _state;
+    private string _detail = "Waiting";
+    private string? _logPath;
 
-    public string Name { get; } = name;
-    public StepState State { get => _state; set => Set(ref _state, value); }
-    public string Detail { get => _detail; set => Set(ref _detail, value); }
+    public string Computer { get; } = computer;
+    public TargetState State { get => _state; private set => Set(ref _state, value); }
+    public string Detail { get => _detail; private set => Set(ref _detail, value); }
+    public string? LogPath { get => _logPath; private set => Set(ref _logPath, value); }
+    public bool IsFinished => State is not (TargetState.Waiting or TargetState.Running);
+
+    public void Show(DeployProgress progress)
+    {
+        State = TargetState.Running;
+        if (progress.Stage == DeployStage.Install) _installTime.Restart();
+        else _installTime.Reset();
+        Detail = progress.Stage switch
+        {
+            DeployStage.Connect => "Connecting",
+            DeployStage.Copy => $"Copying {progress.Fraction ?? 0:P0}",
+            DeployStage.Install => "Installing 0:00",
+            _ => "Cleaning up"
+        };
+    }
+
+    public void Show(TargetResult result)
+    {
+        _installTime.Reset();
+        State = StateOf(result.Status);
+        Detail = result.Message;
+        LogPath = result.LogPath;
+    }
+
+    public void Tick()
+    {
+        if (_installTime.IsRunning) Detail = $@"Installing {_installTime.Elapsed:m\:ss}";
+    }
+
+    public static TargetState StateOf(DeploymentStatus status) => status switch
+    {
+        DeploymentStatus.Succeeded => TargetState.Success,
+        DeploymentStatus.Failed => TargetState.Failure,
+        _ => TargetState.Warning
+    };
+}
+
+/// <summary>A history entry, worded for display.</summary>
+public sealed class HistoryRow(HistoryEntry entry)
+{
+    public string Started { get; } = entry.StartedAt.LocalDateTime.ToString("g");
+    public string PackageName { get; } = entry.PackageName;
+    public string Computer { get; } = entry.Computer;
+    public string? LogPath { get; } = entry.Result.LogPath;
+    public string Message { get; } = entry.Result.Message;
+
+    public string Status { get; } = entry.Result.Status switch
+    {
+        DeploymentStatus.Running => "No result yet",
+        DeploymentStatus.Succeeded => "Installed",
+        DeploymentStatus.RebootRequired => "Needs restart",
+        DeploymentStatus.Unknown => "Unknown",
+        var other => other.ToString()
+    };
 }
 
 public sealed class MainViewModel : Observable
 {
+    private readonly Store _store;
+    private readonly BatchDeployer _deployer;
     private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(1) };
-    private readonly Stopwatch _stageTime = new();
     private CancellationTokenSource? _cancel;
-    private DeployStage _stage;
-    private string _msiPath = "", _computer = "", _extraArguments = "", _message = "";
-    private string? _logPath;
-    private Outcome _outcome;
+    private Package? _selectedPackage;
+    private string _computers = "", _summary = "";
     private bool _isRunning;
 
-    public MainViewModel() => _clock.Tick += (_, _) => ShowElapsed();
+    /// <param name="deploy">Replaces the real deployment in tests.</param>
+    public MainViewModel(Store store, DeployFunction? deploy = null)
+    {
+        _store = store;
+        _deployer = new BatchDeployer(store, deploy);
+        _clock.Tick += (_, _) => { foreach (var target in Targets) target.Tick(); };
+        LoadPackages(selectId: null);
+        LoadHistory();
+    }
 
-    /// <summary>In the same order as <see cref="DeployStage"/>.</summary>
-    public DeployStep[] Steps { get; } =
-        [new("Connect to PC"), new("Copy installer"), new("Install"), new("Clean up")];
+    public ObservableCollection<Package> Packages { get; } = [];
+    public ObservableCollection<TargetRow> Targets { get; } = [];
+    public ObservableCollection<HistoryRow> History { get; } = [];
 
-    public string MsiPath { get => _msiPath; set { Set(ref _msiPath, value); Notify(nameof(CanDeploy)); } }
-    public string Computer { get => _computer; set { Set(ref _computer, value); Notify(nameof(CanDeploy)); } }
-    public string ExtraArguments { get => _extraArguments; set => Set(ref _extraArguments, value); }
+    public Package? SelectedPackage
+    {
+        get => _selectedPackage;
+        set { Set(ref _selectedPackage, value); Notify(nameof(HasPackage)); Notify(nameof(CanDeploy)); }
+    }
 
-    public Outcome Outcome { get => _outcome; private set => Set(ref _outcome, value); }
-    public string Message { get => _message; private set => Set(ref _message, value); }
-    public string? LogPath { get => _logPath; private set => Set(ref _logPath, value); }
+    public string Computers
+    {
+        get => _computers;
+        set { Set(ref _computers, value); Notify(nameof(CanDeploy)); Notify(nameof(DeployLabel)); }
+    }
+
+    public string Summary { get => _summary; private set => Set(ref _summary, value); }
 
     public bool IsRunning
     {
@@ -66,77 +136,81 @@ public sealed class MainViewModel : Observable
     }
 
     public bool IsIdle => !IsRunning;
-    public bool CanDeploy => IsIdle && MsiPath.Trim() != "" && Computer.Trim() != "";
+    public bool HasPackage => SelectedPackage is not null;
+    public bool CanDeploy => IsIdle && HasPackage && BatchDeployer.ParseComputers(Computers).Length > 0;
+
+    /// <summary>Shows how many PCs will be affected before you commit.</summary>
+    public string DeployLabel => BatchDeployer.ParseComputers(Computers).Length switch
+    {
+        0 => "_Deploy",
+        1 => "_Deploy to 1 PC",
+        var count => $"_Deploy to {count} PCs"
+    };
+
+    public void SavePackage(Package package) => LoadPackages(_store.SavePackage(package).Id);
+
+    public void DeletePackage(Package package)
+    {
+        _store.DeletePackage(package.Id);
+        LoadPackages(selectId: null);
+    }
+
+    public void LoadHistory()
+    {
+        History.Clear();
+        foreach (var entry in _store.GetHistory()) History.Add(new(entry));
+    }
 
     public void Cancel() => _cancel?.Cancel();
 
     public async Task DeployAsync()
     {
         if (!CanDeploy) return;
+        var package = SelectedPackage!;
 
-        foreach (var step in Steps) (step.State, step.Detail) = (StepState.Pending, "");
-        (Outcome, Message, LogPath) = (Outcome.None, "", null);
+        Targets.Clear();
+        foreach (var computer in BatchDeployer.ParseComputers(Computers)) Targets.Add(new(computer));
+        var rows = Targets.ToDictionary(t => t.Computer);
+
         IsRunning = true;
-        EnterStage(DeployStage.Connect);
-
+        UpdateSummary(package);
+        _clock.Start();
         using var cancel = _cancel = new CancellationTokenSource();
         try
         {
-            var request = new DeployRequest(Computer.Trim(), MsiPath.Trim().Trim('"'))
+            var updates = new Progress<TargetUpdate>(update =>
             {
-                ExtraArguments = ExtraArguments.Trim()
-            };
-            var result = await Deployer.DeployAsync(request, new Progress<DeployProgress>(OnProgress), cancel.Token);
-
-            foreach (var step in Steps) step.State = StepState.Done;
-            if (!result.Success) Steps[(int)DeployStage.Install].State = StepState.Failed;
-
-            LogPath = result.LogPath;
-            Message = $"{result.Summary.Trim()} (Exit code {result.ExitCode})"
-                + (result.Warning is null ? "" : $"\n{result.Warning}");
-            Outcome = !result.Success ? Outcome.Failure
-                : result.RebootRequired || result.Warning is not null ? Outcome.Warning
-                : Outcome.Success;
-        }
-        catch (OperationCanceledException)
-        {
-            Steps[(int)_stage].State = StepState.Pending;
-            Message = "Cancelled. Nothing was installed.";
-            Outcome = Outcome.Warning;
-        }
-        catch (Exception ex)
-        {
-            Steps[(int)_stage].State = StepState.Failed;
-            Message = ex.Message;
-            Outcome = Outcome.Failure;
+                var row = rows[update.Computer];
+                if (update.Progress is not null) row.Show(update.Progress);
+                if (update.Result is null) return;
+                row.Show(update.Result);
+                UpdateSummary(package);
+            });
+            await _deployer.RunAsync(package, [.. rows.Keys], updates, cancel.Token);
         }
         finally
         {
             _cancel = null;
             _clock.Stop();
             IsRunning = false;
+            LoadHistory();
         }
     }
 
-    private void OnProgress(DeployProgress progress)
+    private void UpdateSummary(Package package)
     {
-        // Progress is queued to the UI thread, so a late report can arrive after we finish.
-        if (!IsRunning) return;
-        if (progress.Stage != _stage) EnterStage(progress.Stage);
-        if (progress.Fraction is { } fraction) Steps[(int)_stage].Detail = $"{fraction:P0}";
+        var finished = Targets.Count(t => t.IsFinished);
+        var failed = Targets.Count(t => t.State == TargetState.Failure);
+        var attention = Targets.Count(t => t.State == TargetState.Warning);
+        Summary = $"{package.Name}: {finished} of {Targets.Count} finished"
+            + (failed > 0 ? $", {failed} failed" : "")
+            + (attention > 0 ? $", {attention} need{(attention == 1 ? "s" : "")} attention" : "");
     }
 
-    private void EnterStage(DeployStage stage)
+    private void LoadPackages(long? selectId)
     {
-        for (var i = 0; i < (int)stage; i++) Steps[i].State = StepState.Done;
-        _stage = stage;
-        Steps[(int)stage].State = StepState.Active;
-        _stageTime.Restart();
-        _clock.Start();
-    }
-
-    private void ShowElapsed()
-    {
-        if (_stage == DeployStage.Install) Steps[(int)_stage].Detail = $@"{_stageTime.Elapsed:m\:ss}";
+        Packages.Clear();
+        foreach (var package in _store.GetPackages()) Packages.Add(package);
+        SelectedPackage = Packages.FirstOrDefault(p => p.Id == selectId) ?? Packages.FirstOrDefault();
     }
 }

@@ -6,6 +6,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.*" />
+  </ItemGroup>
+
   <!-- Build the runner first, then embed it so there is only one thing to ship. -->
   <ItemGroup>
     <ProjectReference Include="..\ShellOut.Runner\ShellOut.Runner.csproj"

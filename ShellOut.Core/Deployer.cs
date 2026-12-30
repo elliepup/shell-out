@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
 namespace ShellOut.Core;
@@ -11,6 +12,7 @@ namespace ShellOut.Core;
 /// </summary>
 public static partial class Deployer
 {
+    private const int Megabyte = 1024 * 1024;
     private const string RunnerName = "ShellOut.Runner.exe";
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(1);
@@ -40,6 +42,7 @@ public static partial class Deployer
             progress?.Report(new(DeployStage.Connect));
             await CheckReachableAsync(computer, cancel);
             Attempt(() => RemoteService.CheckAccess(computer), $"Couldn't manage services on {computer}");
+            CheckFreeSpace(computer, request.MsiPath);
             Attempt(() => Directory.CreateDirectory(folder), $"Couldn't open the ADMIN$ share on {computer}");
             folderCreated = true;
 
@@ -113,6 +116,20 @@ public static partial class Deployer
         }
     }
 
+    private static void CheckFreeSpace(string computer, string msiPath)
+    {
+        // If this fails, opening the share will too, with a clearer error.
+        if (!GetDiskFreeSpaceExW($@"\\{computer}\ADMIN$\", out var free, 0, 0)) return;
+        var needed = EstimateSpaceNeeded(new FileInfo(msiPath).Length);
+        if (free < (ulong)needed)
+            throw new DeployException(
+                $"{computer} only has {free / (ulong)Megabyte:N0} MB free. " +
+                $"This installer needs about {needed / Megabyte:N0} MB.");
+    }
+
+    /// <summary>Allows for our copy, the copy Windows Installer keeps, the installed files, and some headroom.</summary>
+    internal static long EstimateSpaceNeeded(long msiSize) => msiSize * 4 + 100 * Megabyte;
+
     private static async Task CopyFilesAsync(DeployRequest request, string folder,
         IProgress<DeployProgress>? progress, CancellationToken cancel)
     {
@@ -158,7 +175,7 @@ public static partial class Deployer
                 if (stopped)
                     throw new DeployException(
                         $"The installer on {computer} stopped without reporting a result. The PC may have restarted, " +
-                        $"or security software may have blocked it. Files were left in {folder}.");
+                        $"or security software may have blocked it. Files were left in {folder}.") { MayStillBeRunning = true };
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
             {
@@ -168,7 +185,7 @@ public static partial class Deployer
             if (elapsed.Elapsed > request.Timeout)
                 throw new DeployException(
                     $"No result after {request.Timeout.TotalMinutes:0} minutes. The installer may still be running " +
-                    $"on {computer}. Its files are in {folder}.");
+                    $"on {computer}. Its files are in {folder}.") { MayStillBeRunning = true };
             try
             {
                 await Task.Delay(PollInterval, cancel);
@@ -176,7 +193,8 @@ public static partial class Deployer
             catch (OperationCanceledException ex)
             {
                 throw new DeployException(
-                    $"Stopped waiting. The installer may still be running on {computer}. Its files are in {folder}.", ex);
+                    $"Stopped waiting. The installer may still be running on {computer}. Its files are in {folder}.", ex)
+                    { MayStillBeRunning = true };
             }
         }
     }
@@ -261,6 +279,9 @@ public static partial class Deployer
             throw new DeployException($"{failure}: {ex.Message}", ex);
         }
     }
+
+    [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetDiskFreeSpaceExW(string folder, out ulong freeForCaller, nint total, nint totalFree);
 
     [GeneratedRegex(@"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?\z")]
     private static partial Regex ComputerNamePattern();

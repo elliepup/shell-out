@@ -28,4 +28,8 @@ public sealed record DeployResult(int ExitCode, string? LogPath, string? Warning
 }
 
 /// <summary>The deployment stopped before the installer reported a result.</summary>
-public sealed class DeployException(string message, Exception? inner = null) : Exception(message, inner);
+public sealed class DeployException(string message, Exception? inner = null) : Exception(message, inner)
+{
+    /// <summary>The installer was started, so the outcome on the PC is unknown.</summary>
+    public bool MayStillBeRunning { get; init; }
+}
