@@ -89,7 +89,7 @@ public partial class SequenceWindow : AppWindow
     private int _problemLine;
     private bool _isSaving;
 
-    public SequenceWindow(Sequence sequence, IEnumerable<Package> packages, ServerClient server)
+    public SequenceWindow(Sequence sequence, IEnumerable<Package> packages, IEnumerable<string> groups, ServerClient server)
     {
         InitializeComponent();
         _server = server;
@@ -100,6 +100,8 @@ public partial class SequenceWindow : AppWindow
 
         Title = sequence.Id == 0 ? "New sequence" : "Edit sequence";
         NameBox.Text = sequence.Name;
+        GroupBox.ItemsSource = groups;
+        GroupBox.Text = sequence.Group;
         _steps = [.. sequence.Steps.Select(CreateRow)];
         if (sequence.Id == 0 && _steps.Count == 0) _steps.Add(CreateRow(new()));
         Renumber();
@@ -125,9 +127,9 @@ public partial class SequenceWindow : AppWindow
 
     private StepRow? Selected => StepList.SelectedItem as StepRow;
 
-    private Sequence Read() => new(Sequence.Id, NameBox.Text.Trim(), [.. _steps.Select(s => s.ToStep())]);
+    private Sequence Read() => new(Sequence.Id, NameBox.Text.Trim(), [.. _steps.Select(s => s.ToStep())]) { Group = GroupBox.Text.Trim() };
 
-    private bool HasChanged => Read() is var now && (now.Name != _original.Name || !now.Steps.SequenceEqual(_original.Steps));
+    private bool HasChanged => Read() is var now && (now.Name != _original.Name || now.Group != _original.Group || !now.Steps.SequenceEqual(_original.Steps));
 
     private StepRow CreateRow(SequenceStep step)
     {

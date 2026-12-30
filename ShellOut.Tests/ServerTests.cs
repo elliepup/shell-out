@@ -141,7 +141,7 @@ public sealed class ServerTests : IAsyncLifetime
         run = await WaitAsync(id, r => r.IsFinished);
         Assert.All(run.Targets, t => Assert.Equal(DeploymentStatus.Succeeded, t.Result!.Status));
 
-        var history = await _client.GetHistoryAsync();
+        var history = (await _client.GetHistoryAsync()).Items;
         Assert.Equal(["OFF", "OFF", "ON"], history.Select(h => h.Computer).Order());
         Assert.All(history, h => Assert.Equal(WindowsIdentity.GetCurrent().Name, h.StartedBy));
     }
@@ -210,7 +210,7 @@ public sealed class ServerTests : IAsyncLifetime
         new Store(_data.Database).StartDeployment(package, "PC-2");
         await StartAsync();
         Assert.Null((await _client.GetStateAsync(id)).Run);
-        var history = await _client.GetHistoryAsync();
+        var history = (await _client.GetHistoryAsync()).Items;
         Assert.Equal([("PC-2", DeploymentStatus.Unknown), ("PC-1", DeploymentStatus.Cancelled)],
             history.Select(h => (h.Computer, h.Result.Status)));
     }
@@ -317,7 +317,7 @@ public sealed class ServerTests : IAsyncLifetime
         await Assert.ThrowsAsync<ServerException>(() => _client.SaveOptionsAsync(options with { UpdateCheckHours = -1 }));
 
         Assert.NotEqual(before.PackagesRevision, (await _client.GetStateAsync(null)).PackagesRevision);
-        var change = Assert.Single(await _client.GetChangesAsync());
+        var change = Assert.Single((await _client.GetChangesAsync()).Items);
         Assert.Equal("PCs at a time: 8 \u2192 1; Time limit: 30 minutes \u2192 60 minutes; Hours between update checks: 6 \u2192 0",
             change.Description);
 
@@ -378,7 +378,7 @@ public sealed class ServerTests : IAsyncLifetime
         Assert.Equal((DeploymentStatus.Succeeded, "All 4 steps finished."), (result.Status, result.Message));
         Assert.Equal(["stop", "app.msi", "start"], ran);
 
-        var entry = Assert.Single(await _client.GetHistoryAsync());
+        var entry = Assert.Single((await _client.GetHistoryAsync()).Items);
         Assert.Equal((ItemKind.Sequence, "Update App"), (entry.Kind, entry.Name));
         var log = await _client.GetLogAsync(entry.Result.LogPath!);
         Assert.Contains("output of stop", log);
@@ -412,7 +412,7 @@ public sealed class ServerTests : IAsyncLifetime
         await _client.DeleteSequenceAsync(sequence.Id);
         await _client.DeletePackageAsync(package.Id);
 
-        var changes = (await _client.GetChangesAsync()).Where(c => c.Subject == "S").Select(c => c.Description).Reverse().ToArray();
+        var changes = (await _client.GetChangesAsync()).Items.Where(c => c.Subject == "S").Select(c => c.Description).Reverse().ToArray();
         Assert.Equal(5, changes.Length);
         Assert.Equal("Added, with 2 steps\n\nPrepare\n+ one\n+ two\n+ three\n\nInstall App", changes[0]);
         Assert.Equal("Changed step \"Prepare\"; Changed the order\n\nPrepare\n- two\n+ 2\n+ four\n\nNew order: Install App, Prepare", changes[1]);
@@ -426,9 +426,55 @@ public sealed class ServerTests : IAsyncLifetime
         var store = new Store(_data.Database);
         store.SetDeploymentProgress(store.StartDeployment(new Sequence(1, "S", []), "PC-1"), "Step 2 of 3, Install App");
         await StartAsync();
-        var entry = Assert.Single(await _client.GetHistoryAsync());
+        var entry = Assert.Single((await _client.GetHistoryAsync()).Items);
         Assert.Equal(DeploymentStatus.Unknown, entry.Result.Status);
         Assert.EndsWith("later steps didn't run: Step 2 of 3, Install App", entry.Result.Message);
+    }
+
+    [Fact]
+    public async Task GroupsPackagesAndSequences()
+    {
+        var one = await AddPackageAsync("One");
+        var two = await AddPackageAsync("Two");
+        var sequence = await _client.SaveSequenceAsync(new(0, "S", [Script("a")]) { Group = " Browsers " });
+        Assert.Equal("Browsers", sequence.Group);
+        // Joins the existing group, however it's typed.
+        Assert.Equal("Browsers", (await _client.SavePackageAsync(one with { Group = "browsers" })).Group);
+        await _client.SetGroupAsync(new([new(ItemKind.Package, two.Id), new(ItemKind.Package, 999)], "BROWSERS"));
+        Assert.All(await _client.GetPackagesAsync(), p => Assert.Equal("Browsers", p.Package.Group));
+
+        // Renaming moves everything, even if only the capital letters change.
+        ItemReference[] all = [new(ItemKind.Package, one.Id), new(ItemKind.Package, two.Id), new(ItemKind.Sequence, sequence.Id)];
+        await _client.SetGroupAsync(new(all, "browsers"));
+        Assert.All(await _client.GetPackagesAsync(), p => Assert.Equal("browsers", p.Package.Group));
+        Assert.Equal("browsers", Assert.Single(await _client.GetSequencesAsync()).Group);
+        await _client.SetGroupAsync(new(all, ""));
+        Assert.Equal("", Assert.Single(await _client.GetSequencesAsync()).Group);
+        await Assert.ThrowsAsync<ServerException>(() => _client.SetGroupAsync(new(all, new string('x', 61))));
+
+        var changes = (await _client.GetChangesAsync(new(Area: ChangeArea.Sequence))).Items.Select(c => c.Description).ToArray();
+        Assert.Equal(["Group: browsers \u2192 (blank)", "Group: Browsers \u2192 browsers"], changes[..2]);
+    }
+
+    [Fact]
+    public async Task FiltersChanges()
+    {
+        var package = await AddPackageAsync("7-Zip");
+        await AddPackageAsync("VLC");
+        await _client.SaveSequenceAsync(new(0, "Update", [Script("Stop-Service Audio")]));
+        await _client.SaveOptionsAsync(new(MaxParallel: 2));
+        await _client.AddScheduleAsync(new(package.Id, ["PC-1"], false, DateTimeOffset.Now.AddDays(1), 0));
+
+        var page = await _client.GetChangesAsync();
+        Assert.Equal(5, page.Total);
+        Assert.Equal([2, 1, 1, 1], Enum.GetValues<ChangeArea>().Select(a => page.Counts[a]));
+        Assert.Equal([WindowsIdentity.GetCurrent().Name], page.People);
+        // The other categories are still counted, so the app can show them.
+        page = await _client.GetChangesAsync(new(Area: ChangeArea.Schedule));
+        Assert.Equal((5, "7-Zip"), (page.Total, Assert.Single(page.Items).Subject));
+        Assert.Equal("Update", Assert.Single((await _client.GetChangesAsync(new("stop-service"))).Items).Subject);
+        Assert.Empty((await _client.GetChangesAsync(new(Person: "someone else"))).Items);
+        Assert.Empty((await _client.GetChangesAsync(new(Since: DateTimeOffset.Now.AddHours(1)))).Items);
     }
 
     [Fact]
@@ -446,7 +492,7 @@ public sealed class ServerTests : IAsyncLifetime
         await _client.DeletePackageAsync(package.Id);
         await Assert.ThrowsAsync<ServerException>(() => _client.SavePackageAsync(package));
 
-        var changes = await _client.GetChangesAsync();
+        var changes = (await _client.GetChangesAsync()).Items;
         Assert.All(changes, c => Assert.Equal((WindowsIdentity.GetCurrent().Name, "App"), (c.Account, c.Subject)));
         Assert.Collection(changes.Select(c => c.Description).Reverse(),
             c => Assert.StartsWith("Added", c),

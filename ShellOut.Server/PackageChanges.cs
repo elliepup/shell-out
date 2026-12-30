@@ -11,6 +11,7 @@ internal static class PackageChanges
         if (before is null) return $"Added, using {after.InstallerPath}" + (after.Arguments == "" ? "" : $" with options {after.Arguments}");
         var changes = new List<string>();
         Compare("Name", before.Name, after.Name);
+        Compare("Group", before.Group, after.Group);
         Compare("Version", before.Version, after.Version);
         Compare("Installer", before.InstallerPath, after.InstallerPath);
         Compare("Options", before.Arguments, after.Arguments);

@@ -16,10 +16,21 @@
     Style="{StaticResource Dialog}"
     WindowStartupLocation="CenterOwner">
     <DockPanel Margin="24,0,24,24">
-        <StackPanel DockPanel.Dock="Top">
-            <Label Content="_Name" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=NameBox}" />
-            <TextBox x:Name="NameBox" TextChanged="OnChanged" />
-        </StackPanel>
+        <Grid DockPanel.Dock="Top">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition />
+                <ColumnDefinition Width="16" />
+                <ColumnDefinition Width="240" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <Label Content="_Name" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=NameBox}" />
+                <TextBox x:Name="NameBox" TextChanged="OnChanged" />
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+                <Label Content="_Group (optional)" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=GroupBox}" />
+                <ComboBox x:Name="GroupBox" Style="{StaticResource EditableList}" />
+            </StackPanel>
+        </Grid>
 
         <DockPanel Margin="0,16,0,0" DockPanel.Dock="Bottom">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">

@@ -7,7 +7,7 @@ namespace ShellOut.Core;
 public static class ServerApi
 {
     /// <summary>Raise this when a change would confuse an older app or server.</summary>
-    public const int Version = 5;
+    public const int Version = 6;
     public const string PipeName = "ShellOut";
 
     public static readonly JsonSerializerOptions Json = Configure(new(JsonSerializerDefaults.Web));
@@ -28,6 +28,11 @@ public sealed record ServerState(int ApiVersion, string Account, long PackagesRe
 
 /// <param name="WebError">Why the package's web page couldn't be checked, if it couldn't.</param>
 public sealed record PackageState(Package Package, UpdateStatus Update, string? WebError);
+
+public sealed record ItemReference(ItemKind Kind, long Id);
+
+/// <param name="Group">Where to list the items, or blank for no group.</param>
+public sealed record GroupRequest(ItemReference[] Items, string Group);
 
 /// <param name="ItemId">The package or sequence to deploy.</param>
 /// <param name="Force">Reinstall packages that are already installed.</param>

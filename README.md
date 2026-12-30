@@ -36,6 +36,12 @@ and schedule a sequence like a package.
   passwords in them**.
 - If the server stops partway through, the remaining steps don't run. History shows which step each PC was on.
 
+## Find things
+
+Give packages and sequences a **group** to list them together. Right-click one to move it, or a group's heading to
+rename it. Everyone who uses the server sees the same groups. Press **Ctrl+F** to search on any page with a search box.
+History and Changes search everything the server has recorded, not only what's listed.
+
 ## Use a server on another PC
 
 Both PCs need to be in the same domain. On your PC, make a copy of the server that doesn't need .NET installed:

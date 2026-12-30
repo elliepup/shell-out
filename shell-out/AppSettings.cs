@@ -9,7 +9,8 @@ public enum Appearance { System, Light, Dark }
 
 /// <summary>Choices saved for the current user.</summary>
 /// <param name="Server">The PC the server is on, or blank for this one.</param>
-public sealed record AppSettings(string Server = "", Appearance Appearance = Appearance.System)
+/// <param name="CollapsedGroups">Groups that are closed in the list on the Deploy page.</param>
+public sealed record AppSettings(string Server = "", Appearance Appearance = Appearance.System, string[]? CollapsedGroups = null)
 {
     public static string DefaultPath => Path.Combine(DataFolder.ForCurrentUser.Root, "app.json");
 

@@ -17,6 +17,8 @@ public sealed record Package(long Id, string Name, string InstallerPath, string 
     public string WebVersion { get; init; } = "";
     public IReadOnlyList<int> SuccessCodes { get; init; } = [];
     public IReadOnlyList<Check> Checks { get; init; } = [];
+    /// <summary>Where it's listed in the app, or blank for no group.</summary>
+    public string Group { get; init; } = "";
 }
 
 /// <param name="StartedBy">The Windows account that asked for it, or blank for older entries.</param>
@@ -46,7 +48,7 @@ public sealed record Schedule(long Id, long ItemId, string Name, string[] Comput
 /// <summary>Something a person changed, kept so it's clear who did what.</summary>
 /// <param name="Subject">What was changed, such as a package's name.</param>
 /// <param name="Description">A summary on the first line, sometimes followed by details.</param>
-public sealed record Change(DateTimeOffset At, string Account, string Subject, string Description);
+public sealed record Change(DateTimeOffset At, string Account, string Subject, string Description, ChangeArea Area);
 
 /// <summary>Saves packages, sequences, schedules, and deployment history in a SQLite file. Safe to use from several threads.</summary>
 public sealed class Store
@@ -118,18 +120,32 @@ public sealed class Store
         AddColumn("deployments", "started_by", "");
         AddColumn("deployments", "kind", "Package");
         AddColumn("schedules", "kind", "Package");
+        AddColumn("packages", "group_name", "");
+        AddColumn("sequences", "group_name", "");
+        // Earlier versions didn't record the area, but how they worded a change shows it.
+        if (AddColumn("changes", "area", "Package"))
+            Execute("""
+                UPDATE changes SET area = CASE
+                    WHEN subject = 'Server settings' THEN 'Settings'
+                    WHEN description LIKE 'Scheduled for %' OR description LIKE 'Removed the schedule for %' THEN 'Schedule'
+                    WHEN subject IN (SELECT name FROM sequences)
+                        OR subject IN (SELECT subject FROM changes WHERE description LIKE 'Added, with % step%') THEN 'Sequence'
+                    ELSE 'Package' END
+                """);
     }
 
     /// <summary>Adds a text column, if the database doesn't have it yet.</summary>
-    private void AddColumn(string table, string name, string defaultValue)
+    /// <returns>Whether it had to be added.</returns>
+    private bool AddColumn(string table, string name, string defaultValue)
     {
         if (Query($"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = $name",
-                r => r.GetInt64(0), ("$name", name))[0] == 0)
-            Execute($"ALTER TABLE {table} ADD COLUMN {name} TEXT NOT NULL DEFAULT '{defaultValue}'");
+                r => r.GetInt64(0), ("$name", name))[0] > 0) return false;
+        Execute($"ALTER TABLE {table} ADD COLUMN {name} TEXT NOT NULL DEFAULT '{defaultValue}'");
+        return true;
     }
 
     public List<Package> GetPackages() => Query(
-        "SELECT id, name, msi_path, arguments, checks, success_codes, version, winget_id, web_rule, web_version FROM packages ORDER BY name COLLATE NOCASE, id",
+        "SELECT id, name, msi_path, arguments, checks, success_codes, version, winget_id, web_rule, web_version, group_name FROM packages ORDER BY name COLLATE NOCASE, id",
         r => new Package(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3))
         {
             Checks = JsonSerializer.Deserialize<Check[]>(r.GetString(4), Json) ?? [],
@@ -137,7 +153,8 @@ public sealed class Store
             Version = r.GetString(6),
             WingetId = r.GetString(7),
             Web = JsonSerializer.Deserialize<WebRule>(r.GetString(8), Json),
-            WebVersion = r.GetString(9)
+            WebVersion = r.GetString(9),
+            Group = r.GetString(10)
         });
 
     /// <summary>Adds the package, or updates it if it already has an ID.</summary>
@@ -149,22 +166,23 @@ public sealed class Store
             ("$checks", JsonSerializer.Serialize(package.Checks, Json)),
             ("$codes", JsonSerializer.Serialize(package.SuccessCodes, Json)),
             ("$version", package.Version), ("$winget", package.WingetId),
-            ("$web", JsonSerializer.Serialize(package.Web, Json)), ("$webVersion", package.WebVersion)
+            ("$web", JsonSerializer.Serialize(package.Web, Json)), ("$webVersion", package.WebVersion),
+            ("$group", package.Group)
         ];
         if (package.Id == 0)
             return package with
             {
                 Id = Query("""
                     INSERT INTO packages (name, msi_path, arguments, checks, success_codes, version, winget_id,
-                        web_rule, web_version)
-                    VALUES ($name, $msi, $args, $checks, $codes, $version, $winget, $web, $webVersion) RETURNING id
+                        web_rule, web_version, group_name)
+                    VALUES ($name, $msi, $args, $checks, $codes, $version, $winget, $web, $webVersion, $group) RETURNING id
                     """, r => r.GetInt64(0), values)[0]
             };
 
         Execute("""
             UPDATE packages SET name = $name, msi_path = $msi, arguments = $args, checks = $checks,
                 success_codes = $codes, version = $version, winget_id = $winget,
-                web_rule = $web, web_version = $webVersion WHERE id = $id
+                web_rule = $web, web_version = $webVersion, group_name = $group WHERE id = $id
             """,
             [.. values, ("$id", package.Id)]);
         return package;
@@ -177,19 +195,21 @@ public sealed class Store
     /// <summary>Deletes the package. Its deployment history is kept.</summary>
     public void DeletePackage(long id) => Execute("DELETE FROM packages WHERE id = $id", ("$id", id));
 
-    public List<Sequence> GetSequences() => Query("SELECT id, name, steps FROM sequences ORDER BY name COLLATE NOCASE, id",
-        r => new Sequence(r.GetInt64(0), r.GetString(1), JsonSerializer.Deserialize<SequenceStep[]>(r.GetString(2), Json) ?? []));
+    public List<Sequence> GetSequences() => Query("SELECT id, name, steps, group_name FROM sequences ORDER BY name COLLATE NOCASE, id",
+        r => new Sequence(r.GetInt64(0), r.GetString(1), JsonSerializer.Deserialize<SequenceStep[]>(r.GetString(2), Json) ?? [])
+            { Group = r.GetString(3) });
 
     /// <summary>Adds the sequence, or updates it if it already has an ID.</summary>
     public Sequence SaveSequence(Sequence sequence)
     {
-        (string, object?)[] values = [("$name", sequence.Name), ("$steps", JsonSerializer.Serialize(sequence.Steps, Json))];
+        (string, object?)[] values = [("$name", sequence.Name), ("$steps", JsonSerializer.Serialize(sequence.Steps, Json)),
+            ("$group", sequence.Group)];
         if (sequence.Id == 0)
             return sequence with
             {
-                Id = Query("INSERT INTO sequences (name, steps) VALUES ($name, $steps) RETURNING id", r => r.GetInt64(0), values)[0]
+                Id = Query("INSERT INTO sequences (name, steps, group_name) VALUES ($name, $steps, $group) RETURNING id", r => r.GetInt64(0), values)[0]
             };
-        Execute("UPDATE sequences SET name = $name, steps = $steps WHERE id = $id", [.. values, ("$id", sequence.Id)]);
+        Execute("UPDATE sequences SET name = $name, steps = $steps, group_name = $group WHERE id = $id", [.. values, ("$id", sequence.Id)]);
         return sequence;
     }
 
@@ -225,16 +245,76 @@ public sealed class Store
         ("$message", result.Message), ("$log", result.LogPath), ("$id", id));
 
     /// <summary>Newest first.</summary>
-    public List<HistoryEntry> GetHistory(int limit = 500) => Query("""
-        SELECT package_name, computer, started_at, finished_at, status, message, exit_code, log_path, started_by, kind
-        FROM deployments ORDER BY id DESC LIMIT $limit
-        """,
-        r => new HistoryEntry(r.GetString(0), r.GetString(1), r.GetDateTimeOffset(2),
-            r.IsDBNull(3) ? null : r.GetDateTimeOffset(3),
-            new DeployResult(Enum.Parse<DeploymentStatus>(r.GetString(4)), r.GetString(5),
-                r.IsDBNull(6) ? null : r.GetInt32(6), r.IsDBNull(7) ? null : r.GetString(7)), r.GetString(8),
-            Enum.Parse<ItemKind>(r.GetString(9))),
-        ("$limit", limit));
+    public List<HistoryEntry> GetHistory(HistoryQuery? query = null)
+    {
+        query ??= new();
+        var filter = FilterHistory(query);
+        if (query.Result is { } result)
+            filter.Add($"status IN ({string.Join(", ", Enum.GetValues<DeploymentStatus>()
+                .Where(s => HistoryQuery.ResultOf(s) == result).Select(s => $"'{s}'"))})");
+        return Query($"""
+            SELECT package_name, computer, started_at, finished_at, status, message, exit_code, log_path, started_by, kind
+            FROM deployments {filter.Where} ORDER BY id DESC LIMIT $limit
+            """,
+            r => new HistoryEntry(r.GetString(0), r.GetString(1), r.GetDateTimeOffset(2),
+                r.IsDBNull(3) ? null : r.GetDateTimeOffset(3),
+                new DeployResult(Enum.Parse<DeploymentStatus>(r.GetString(4)), r.GetString(5),
+                    r.IsDBNull(6) ? null : r.GetInt32(6), r.IsDBNull(7) ? null : r.GetString(7)), r.GetString(8),
+                Enum.Parse<ItemKind>(r.GetString(9))),
+            [.. filter.Values, ("$limit", ClampLimit(query.Limit))]);
+    }
+
+    public ActivityPage<HistoryEntry, HistoryResult> GetHistoryPage(HistoryQuery query)
+    {
+        var filter = FilterHistory(query);
+        var statuses = Query($"SELECT status, COUNT(*) FROM deployments {filter.Where} GROUP BY status",
+            r => (Result: HistoryQuery.ResultOf(Enum.Parse<DeploymentStatus>(r.GetString(0))), Count: r.GetInt32(1)), [.. filter.Values]);
+        return new([.. GetHistory(query)], statuses.Sum(s => s.Count),
+            statuses.Where(s => s.Result is not null).GroupBy(s => s.Result!.Value).ToDictionary(g => g.Key, g => g.Sum(s => s.Count)),
+            GetPeople("deployments", "started_by"));
+    }
+
+    private static Filter FilterHistory(HistoryQuery query)
+    {
+        var filter = new Filter(query.Search, query.Person, "started_by", query.Since, "started_at",
+            ["package_name", "computer", "message", "started_by"]);
+        if (query.Kind is { } kind) filter.Add("kind = $kind", ("$kind", kind.ToString()));
+        return filter;
+    }
+
+    private string[] GetPeople(string table, string column) =>
+        [.. Query($"SELECT DISTINCT {column} FROM {table} WHERE {column} <> '' ORDER BY {column} COLLATE NOCASE", r => r.GetString(0))];
+
+    private static int ClampLimit(int limit) => Math.Clamp(limit, 1, 5000);
+
+    /// <summary>Builds the conditions that history and changes have in common.</summary>
+    private sealed class Filter
+    {
+        private readonly List<string> _conditions = [];
+
+        public Filter(string? search, string? person, string personColumn, DateTimeOffset? since, string dateColumn, string[] columns)
+        {
+            foreach (var word in (search ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Take(10))
+            {
+                var name = $"$word{Values.Count}";
+                // These characters mean something to LIKE, but not to the person searching.
+                var pattern = word.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_");
+                Add($"({string.Join(" OR ", columns.Select(c => $@"{c} LIKE {name} ESCAPE '\'"))})", (name, $"%{pattern}%"));
+            }
+            if (!string.IsNullOrEmpty(person)) Add($"{personColumn} = $person COLLATE NOCASE", ("$person", person));
+            // Dates are saved in one format and time zone, so they sort as text.
+            if (since is { } from) Add($"{dateColumn} >= $since", ("$since", Format(from)));
+        }
+
+        public List<(string, object?)> Values { get; } = [];
+        public string Where => _conditions.Count == 0 ? "" : "WHERE " + string.Join(" AND ", _conditions);
+
+        public void Add(string condition, params (string, object?)[] values)
+        {
+            _conditions.Add(condition);
+            Values.AddRange(values);
+        }
+    }
 
     /// <summary>Call when the server starts, because nothing can still be running then.</summary>
     public void MarkInterrupted() => Execute("""
@@ -295,14 +375,22 @@ public sealed class Store
         "INSERT INTO options (id, value) VALUES (1, $value) ON CONFLICT (id) DO UPDATE SET value = $value",
         ("$value", JsonSerializer.Serialize(options, Json)));
 
-    public void AddChange(string account, string subject, string description) => Execute(
-        "INSERT INTO changes (at, account, subject, description) VALUES ($at, $account, $subject, $description)",
-        ("$at", Now()), ("$account", account), ("$subject", subject), ("$description", description));
+    public void AddChange(string account, ChangeArea area, string subject, string description) => Execute(
+        "INSERT INTO changes (at, account, area, subject, description) VALUES ($at, $account, $area, $subject, $description)",
+        ("$at", Now()), ("$account", account), ("$area", area.ToString()), ("$subject", subject), ("$description", description));
 
     /// <summary>Newest first.</summary>
-    public List<Change> GetChanges(int limit = 500) => Query(
-        "SELECT at, account, subject, description FROM changes ORDER BY id DESC LIMIT $limit",
-        r => new Change(r.GetDateTimeOffset(0), r.GetString(1), r.GetString(2), r.GetString(3)), ("$limit", limit));
+    public ActivityPage<Change, ChangeArea> GetChangesPage(ChangeQuery query)
+    {
+        var filter = new Filter(query.Search, query.Person, "account", query.Since, "at", ["subject", "description", "account"]);
+        var counts = Query($"SELECT area, COUNT(*) FROM changes {filter.Where} GROUP BY area",
+            r => (Area: Enum.Parse<ChangeArea>(r.GetString(0)), Count: r.GetInt32(1)), [.. filter.Values]).ToDictionary(c => c.Area, c => c.Count);
+        if (query.Area is { } area) filter.Add("area = $area", ("$area", area.ToString()));
+        var changes = Query($"SELECT at, account, subject, description, area FROM changes {filter.Where} ORDER BY id DESC LIMIT $limit",
+            r => new Change(r.GetDateTimeOffset(0), r.GetString(1), r.GetString(2), r.GetString(3), Enum.Parse<ChangeArea>(r.GetString(4))),
+            [.. filter.Values, ("$limit", ClampLimit(query.Limit))]);
+        return new([.. changes], counts.Values.Sum(), counts, GetPeople("changes", "account"));
+    }
 
     internal List<string> GetLogPaths() =>
         Query("SELECT DISTINCT log_path FROM deployments WHERE log_path IS NOT NULL", r => r.GetString(0));

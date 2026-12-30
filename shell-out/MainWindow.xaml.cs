@@ -2,6 +2,9 @@ using System.IO;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Threading;
 using ShellOut.Core;
 
 namespace shell_out;
@@ -23,8 +26,12 @@ public partial class MainWindow : AppWindow
         _settings = AppSettings.Read(settingsPath);
         foreach (var choice in AppearanceChoices.Children.OfType<RadioButton>())
             choice.IsChecked = (Appearance)choice.Tag == _settings.Appearance;
+        _model.History.StartedOver += () => ScrollToTop(HistoryList);
+        _model.Changes.StartedOver += () => ScrollToTop(ChangeList);
+        _model.CollapsedGroupsChanged += groups => SaveSettings(_settings with { CollapsedGroups = groups });
         _model.PropertyChanged += (_, e) =>
         {
+            if (e.PropertyName == nameof(MainViewModel.ItemSearch)) FilterItems();
             if (e.PropertyName == nameof(MainViewModel.Summary))
                 UIElementAutomationPeer.CreatePeerForElement(SummaryText)
                     ?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
@@ -32,6 +39,61 @@ public partial class MainWindow : AppWindow
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e) => await _model.WatchAsync(_closed.Token);
+
+    private void OnFilterItem(object sender, FilterEventArgs e) => e.Accepted = ((ItemRow)e.Item).Matches(_model.ItemSearch);
+
+    private void FilterItems()
+    {
+        var selected = _model.SelectedRow;
+        ((CollectionViewSource)Resources["GroupedItems"]).View.Refresh();
+        // Keeps what's chosen if it's still listed, or else chooses the first match.
+        _model.SelectedRow = selected is not null && ItemList.Items.Contains(selected) ? selected : ItemList.Items.OfType<ItemRow>().FirstOrDefault();
+    }
+
+    private static void ScrollToTop(ListBox list) =>
+        (list.Template?.FindName("Scroller", list) as ScrollViewer)?.ScrollToTop();
+
+    private void OnPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.F || Keyboard.Modifiers != ModifierKeys.Control || !_model.IsConnected) return;
+        var box = Tabs.SelectedItem == HistoryTab ? HistorySearch : Tabs.SelectedItem == ChangesTab ? ChangeSearch : ItemSearch;
+        if (box == ItemSearch) Tabs.SelectedIndex = 0;
+        // After the page is showing, if it wasn't.
+        Dispatcher.BeginInvoke(() => { box.Focus(); box.SelectAll(); }, DispatcherPriority.Input);
+        e.Handled = true;
+    }
+
+    private void OnClearHistoryFilters(object sender, RoutedEventArgs e) => _model.History.ClearFilters();
+
+    private void OnClearChangeFilters(object sender, RoutedEventArgs e) => _model.Changes.ClearFilters();
+
+    private void OnMoreHistory(object sender, RoutedEventArgs e) => _model.History.ShowMore();
+
+    private void OnMoreChanges(object sender, RoutedEventArgs e) => _model.Changes.ShowMore();
+
+    private void OnSeeHistory(object sender, RoutedEventArgs e) => Tabs.SelectedItem = HistoryTab;
+
+    private async void OnMoveToGroup(object sender, RoutedEventArgs e)
+    {
+        if (_model.SelectedRow is not { } item) return;
+        var dialog = new GroupWindow($"Move {item.Name}", "Choose a group or type a new one. Leave it blank for no group.", item.Group,
+            _model.GroupNames) { Owner = this };
+        if (dialog.ShowDialog() != true || dialog.Group == item.Group) return;
+        await TryAsync(async () =>
+        {
+            await _model.SetGroupAsync([item], dialog.Group);
+            await _model.ShowSavedAsync(item.ItemKind, item.Id);
+        });
+    }
+
+    private async void OnRenameGroup(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not CollectionViewGroup { Name: GroupHeader { IsCustom: true } header }) return;
+        var dialog = new GroupWindow($"Rename {header.Name}", "Leave it blank to remove the group. Nothing in it is deleted.", header.Name,
+            []) { Owner = this };
+        if (dialog.ShowDialog() == true && dialog.Group != header.Name)
+            await TryAsync(() => _model.SetGroupAsync(_model.Items.Where(i => i.Group == header.Name), dialog.Group));
+    }
 
     /// <summary>Deployments keep going on the server.</summary>
     private void OnClosed(object? sender, EventArgs e) => _closed.Cancel();
@@ -131,7 +193,8 @@ public partial class MainWindow : AppWindow
 
     private async Task EditSequenceAsync(Sequence sequence)
     {
-        var dialog = new SequenceWindow(sequence, _model.Items.OfType<PackageRow>().Select(r => r.Package), _model.Server) { Owner = this };
+        var dialog = new SequenceWindow(sequence, _model.Items.OfType<PackageRow>().Select(r => r.Package),
+            _model.GroupNames, _model.Server) { Owner = this };
         if (dialog.ShowDialog() == true) await _model.ShowSavedAsync(ItemKind.Sequence, dialog.Sequence.Id);
     }
 
@@ -144,7 +207,7 @@ public partial class MainWindow : AppWindow
     /// <param name="newInstaller">An installer on this PC to start with.</param>
     private async Task EditPackageAsync(Package package, string? newInstaller)
     {
-        var dialog = new PackageWindow(package, _model.Server, newInstaller) { Owner = this };
+        var dialog = new PackageWindow(package, _model.Server, _model.GroupNames, newInstaller) { Owner = this };
         if (dialog.ShowDialog() == true) await _model.ShowSavedAsync(ItemKind.Package, dialog.Package.Id);
     }
 

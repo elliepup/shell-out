@@ -29,7 +29,7 @@ public sealed class Scheduler(Store store, Runs runs, ReachableFunction isReacha
         if (request.RetryMinutes < 0) throw new ServerException("Choose how long to keep trying.");
         var schedule = store.AddSchedule(new(0, item.Id, item.Name, computers, request.Force, request.StartAt,
             request.RetryMinutes, user, request.StartAt, Kind: item.Kind));
-        store.AddChange(user, item.Name, $"Scheduled for {Describe(schedule)}");
+        store.AddChange(user, ChangeArea.Schedule, item.Name, $"Scheduled for {Describe(schedule)}");
         Changed();
         return schedule;
     }
@@ -38,7 +38,7 @@ public sealed class Scheduler(Store store, Runs runs, ReachableFunction isReacha
     {
         if (store.GetSchedules().Find(s => s.Id == id) is not { } schedule) return;
         store.DeleteSchedule(id);
-        store.AddChange(user, schedule.Name, $"Removed the schedule for {Describe(schedule)}");
+        store.AddChange(user, ChangeArea.Schedule, schedule.Name, $"Removed the schedule for {Describe(schedule)}");
         if (_active.TryGetValue(id, out var runId) && runId is { } run) runs.Cancel(run);
         Changed();
     }

@@ -52,6 +52,9 @@ public sealed record Sequence(long Id, string Name, IReadOnlyList<SequenceStep> 
 {
     public const int MaxSteps = 50;
 
+    /// <summary>Where it's listed in the app, or blank for no group.</summary>
+    public string Group { get; init; } = "";
+
     /// <returns>Why the sequence can't be saved, or null if it can.</returns>
     public string? GetProblem()
     {
