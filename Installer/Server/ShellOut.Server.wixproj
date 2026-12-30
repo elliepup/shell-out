@@ -1,0 +1,14 @@
+<!-- Build with Installer\Build.ps1, which publishes the server first. -->
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <OutputName>ShellOut-Server</OutputName>
+    <!-- Checks that object to replacing every file, replacing the same version, and .NET files that don't list a language. -->
+    <SuppressIces>ICE40;ICE61;ICE60</SuppressIces>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <DefineConstants>Version=$(ProductVersion);Files=$(ProductFiles);License=$(LicenseRtf);Icon=$(MSBuildProjectDirectory)\..\..\shell-out\Assets\logo.ico</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+  </ItemGroup>
+</Project>

@@ -40,11 +40,48 @@ public static class ServiceSetup
     public static void Install(DataFolder importFrom)
     {
         RequireAdministrator();
+        // Without this, an administrator would have to run the app elevated.
+        Install(importFrom, WindowsIdentity.GetCurrent().User);
+    }
+
+    /// <summary>For the MSI, which has already put the program in place and stopped the service.</summary>
+    /// <param name="account">An account or group to allow, or blank to leave that as it is.</param>
+    public static void InstallFromMsi(string account)
+    {
+        RequireAdministrator();
+        Install(null, account.Trim() == "" ? null : FindAccount(account.Trim()));
+    }
+
+    private static void Install(DataFolder? importFrom, SecurityIdentifier? allowed)
+    {
         var isUpdate = Exists();
         if (isUpdate) Stop();
         else CheckDataFolder(DataFolder.ForService.Root);
 
         CopyProgram();
+        try
+        {
+            SetUp(isUpdate, importFrom, allowed);
+        }
+        catch when (!isUpdate && Exists())
+        {
+            // Don't leave half a service behind.
+            Stop();
+            RunSc("delete", ServiceName);
+            throw;
+        }
+        Console.WriteLine(isUpdate ? "Updated and started the Shell Out server." : "Installed and started the Shell Out server.");
+        if (GetAccount() == "LocalSystem")
+            Console.WriteLine("""
+
+                It runs as Local System for now, which usually can't deploy to other PCs. To change that, open
+                Services, then Shell Out Server > Properties > Log On, enter an account that has local admin rights
+                on those PCs, and restart the service.
+                """);
+    }
+
+    private static void SetUp(bool isUpdate, DataFolder? importFrom, SecurityIdentifier? allowed)
+    {
         if (!isUpdate)
             RunSc("create", ServiceName, "binPath=", $"\"{Path.Combine(ProgramFolder, "ShellOut.Server.exe")}\"",
                 "start=", "delayed-auto", "DisplayName=", DisplayName);
@@ -55,20 +92,12 @@ public static class ServiceSetup
 
         var data = DataFolder.ForService;
         Secure(data.Root);
-        foreach (var message in data.ImportFrom(importFrom)) Console.WriteLine(message);
-        // Without this, an administrator would have to run the app elevated.
-        ServerSettings.Read(data).Allow(WindowsIdentity.GetCurrent().User!).Save(data);
+        if (importFrom is not null)
+            foreach (var message in data.ImportFrom(importFrom)) Console.WriteLine(message);
+        if (allowed is not null) ServerSettings.Read(data).Allow(allowed).Save(data);
         if (!EventLog.SourceExists(ServiceName)) EventLog.CreateEventSource(ServiceName, "Application");
 
         Start();
-        Console.WriteLine(isUpdate ? "Updated and started the Shell Out server." : "Installed and started the Shell Out server.");
-        if (GetAccount() == "LocalSystem")
-            Console.WriteLine("""
-
-                It runs as Local System for now, which usually can't deploy to other PCs. To change that, open
-                Services, then Shell Out Server > Properties > Log On, enter an account that has local admin rights
-                on those PCs, and restart the service.
-                """);
     }
 
     public static void Uninstall()
@@ -81,21 +110,33 @@ public static class ServiceSetup
         Console.WriteLine($"and its program files are in {ProgramFolder}. Delete those folders if you don't need them.");
     }
 
+    /// <summary>For the MSI, which removes the program itself. Keeps the data.</summary>
+    public static void UninstallFromMsi()
+    {
+        RequireAdministrator();
+        if (!Exists()) return;
+        Stop();
+        RunSc("delete", ServiceName);
+    }
+
     public static void Allow(string account)
     {
         RequireAdministrator();
         if (!Exists()) throw new SetupException("Install the Shell Out server first.");
-        SecurityIdentifier sid;
+        ServerSettings.Read(DataFolder.ForService).Allow(FindAccount(account)).Save(DataFolder.ForService);
+        Console.WriteLine($"{account} can use the server once you restart the Shell Out Server service.");
+    }
+
+    private static SecurityIdentifier FindAccount(string account)
+    {
         try
         {
-            sid = (SecurityIdentifier)new NTAccount(account).Translate(typeof(SecurityIdentifier));
+            return (SecurityIdentifier)new NTAccount(account).Translate(typeof(SecurityIdentifier));
         }
         catch (IdentityNotMappedException)
         {
             throw new SetupException($"Couldn't find an account named {account}.");
         }
-        ServerSettings.Read(DataFolder.ForService).Allow(sid).Save(DataFolder.ForService);
-        Console.WriteLine($"{account} can use the server once you restart the Shell Out Server service.");
     }
 
     public static void SetRemote(bool isAllowed)

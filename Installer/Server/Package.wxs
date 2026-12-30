@@ -1,0 +1,57 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <!-- Never change the upgrade code, or new versions would install beside old ones. -->
+  <Package Name="Shell Out Server" Manufacturer="Nicholas Tabb" Version="$(Version)" UpgradeCode="5D1B6A52-3C0E-4E55-8E0C-0B1D9C7A4E22" Scope="perMachine">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of the Shell Out server is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
+    <!-- Replaces every file, whatever its version, so versions never get mixed. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+    <Icon Id="Logo.exe" SourceFile="$(Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="Logo.exe" />
+    <!-- An account or group to allow. Blank by default, because whoever is allowed can run software as SYSTEM on other PCs. -->
+    <Property Id="ALLOW" Secure="yes" />
+
+    <!-- The same folder that "ShellOut.Server.exe install" uses, so this can take over from it. -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Shell Out Server" />
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <ComponentGroupRef Id="Program" />
+    </Feature>
+
+    <!--
+      The server sets up its own service. Windows Installer could, but it would put the service's account back to
+      Local System with every update.
+    -->
+    <CustomAction Id="SetSetUpService" Property="SetUpService" Value="&quot;[#ServerExe]&quot; msi-install &quot;[ALLOW]&quot;" />
+    <CustomAction Id="SetUpService" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="SetRemoveService" Property="RemoveService" Value="&quot;[#ServerExe]&quot; msi-uninstall" />
+    <CustomAction Id="RemoveService" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="SetSetUpService" Before="SetUpService" Condition="NOT REMOVE" />
+      <Custom Action="SetUpService" Before="InstallFinalize" Condition="NOT REMOVE" />
+      <!-- Not when a newer version is replacing this one. -->
+      <Custom Action="SetRemoveService" Before="RemoveService" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RemoveService" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(License)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
+              Value="If this is a new server, choose the account it deploys with and who can use it. The README explains how." />
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
+      <Component>
+        <File Id="ServerExe" Source="$(Files)\ShellOut.Server.exe" KeyPath="yes" />
+        <!-- Unlocks the files. The server starts itself again when it's set up. -->
+        <ServiceControl Id="StopServer" Name="ShellOutServer" Stop="both" Wait="yes" />
+      </Component>
+      <Files Include="$(Files)\**">
+        <Exclude Files="$(Files)\ShellOut.Server.exe" />
+      </Files>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

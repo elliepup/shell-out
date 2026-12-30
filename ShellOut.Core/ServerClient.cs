@@ -210,7 +210,8 @@ public sealed class ServerClient(string computer = "", string pipeName = ServerA
                 HttpRequestException { InnerException: TimeoutException } => $"The Shell Out server isn't running on {Place}.",
                 HttpRequestException { InnerException: UnauthorizedAccessException } =>
                     $@"{Environment.UserDomainName}\{Environment.UserName} isn't allowed to use the Shell Out server on {Place}."
-                    + (computer == "" ? "" : " Its administrator can check the allowed accounts and that remote connections are on."),
+                    + (computer == "" ? " To allow it, run ShellOut.Server.exe allow as an administrator, then restart the service."
+                        : " Its administrator can check the allowed accounts and that remote connections are on."),
                 OperationCanceledException => "The Shell Out server took too long to respond.",
                 HttpRequestException => $"Lost the connection to the Shell Out server: {ex.Message}",
                 _ => ex.Message
