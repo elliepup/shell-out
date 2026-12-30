@@ -10,7 +10,7 @@ using ShellOut.Core;
 namespace shell_out;
 
 /// <summary>Adds or edits a package. <see cref="Package"/> holds the saved package if the dialog returns true.</summary>
-public partial class PackageWindow : Window
+public partial class PackageWindow : AppWindow
 {
     private ObservableCollection<Check> _checks;
 
@@ -152,10 +152,8 @@ public partial class PackageWindow : Window
     /// <summary>The installer runs where nobody can see it, so a window would leave it waiting.</summary>
     private bool ConfirmNoOptions(string path) =>
         InstallerType.IsMsi(path) || OptionsBox.Text.Trim() != "" ||
-        MessageBox.Show(this,
-            "This EXE has no silent option. If it shows a window, nobody will see it, and the deployment " +
-            "will wait until it times out.\n\nSave anyway?",
-            Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+        MessageWindow.Ask(this, "Save without a silent option?",
+            "If this EXE shows a window, nobody will see it, and the deployment will wait until it times out.", "Save anyway");
 
     private void OnAddCheck(object sender, RoutedEventArgs e)
     {

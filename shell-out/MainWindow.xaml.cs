@@ -5,7 +5,7 @@ using ShellOut.Core;
 
 namespace shell_out;
 
-public partial class MainWindow : Window
+public partial class MainWindow : AppWindow
 {
     private readonly MainViewModel _model;
     private readonly CancellationTokenSource _closed = new();
@@ -42,8 +42,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            MessageBox.Show(this, $"Connected, but the choice couldn't be saved for next time: {ex.Message}", Title,
-                MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageWindow.Tell(this, "Connected, for now", $"The choice couldn't be saved for next time: {ex.Message}");
         }
     }
 
@@ -71,15 +70,15 @@ public partial class MainWindow : Window
 
     private async void OnRemoveSchedule(object sender, RoutedEventArgs e)
     {
-        if (_model.SelectedSchedule is not { Schedule: var schedule }) return;
-        var question = schedule.State switch
+        if ((sender as FrameworkElement)?.DataContext is not ScheduleRow { Schedule: var schedule }) return;
+        var goAhead = schedule.State switch
         {
-            ScheduleState.Ended => null, // Nothing to lose.
-            ScheduleState.Running => $"{schedule.PackageName} is being deployed now. Cancel it?",
-            _ => $"Remove the scheduled deployment of {schedule.PackageName}?"
+            ScheduleState.Ended => true, // Nothing to lose.
+            ScheduleState.Running => MessageWindow.Ask(this, "Cancel this deployment?",
+                $"{schedule.PackageName} is being deployed now.", "Cancel deployment"),
+            _ => MessageWindow.Ask(this, "Remove this schedule?", $"{schedule.PackageName} won't be deployed.", "Remove")
         };
-        if (question is null || MessageBox.Show(this, question, Title, MessageBoxButton.YesNo, MessageBoxImage.Question,
-                MessageBoxResult.No) == MessageBoxResult.Yes)
+        if (goAhead)
             await TryAsync(() => _model.RemoveScheduleAsync(schedule));
     }
 
@@ -104,10 +103,8 @@ public partial class MainWindow : Window
     private async void OnRemove(object sender, RoutedEventArgs e)
     {
         if (_model.SelectedPackage is not { } package) return;
-        var answer = MessageBox.Show(this,
-            $"Remove {package.Name}? Its installer file and deployment history will be kept.",
-            Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
-        if (answer == MessageBoxResult.Yes) await TryAsync(() => _model.DeletePackageAsync(package));
+        if (MessageWindow.Ask(this, $"Remove {package.Name}?", "Its installer file and deployment history will be kept.", "Remove"))
+            await TryAsync(() => _model.DeletePackageAsync(package));
     }
 
     private async Task TryAsync(Func<Task> action)
@@ -118,7 +115,7 @@ public partial class MainWindow : Window
         }
         catch (ServerException ex)
         {
-            MessageBox.Show(this, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageWindow.Tell(this, "That didn't work", ex.Message);
         }
     }
 
@@ -141,10 +138,12 @@ public partial class MainWindow : Window
         && InstallerType.IsSupported(path) ? path : null;
 
     private async void OnOpenLog(object sender, RoutedEventArgs e) =>
-        await OpenLogAsync(((sender as FrameworkElement)?.DataContext as TargetRow)?.LogPath);
-
-    private async void OnOpenHistoryLog(object sender, RoutedEventArgs e) =>
-        await OpenLogAsync((HistoryList.SelectedItem as HistoryRow)?.LogPath);
+        await OpenLogAsync((sender as FrameworkElement)?.DataContext switch
+        {
+            TargetRow target => target.LogPath,
+            HistoryRow entry => entry.LogPath,
+            _ => null
+        });
 
     private async Task OpenLogAsync(string? path)
     {

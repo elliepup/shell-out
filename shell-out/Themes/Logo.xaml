@@ -1,0 +1,27 @@
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- After changing this, update Assets/logo.ico to match. -->
+    <DrawingImage x:Key="Logo">
+        <DrawingImage.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#0F7480">
+                    <GeometryDrawing.Geometry>
+                        <RectangleGeometry RadiusX="14" RadiusY="14" Rect="0,0,64,64" />
+                    </GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="White" Geometry="M27,45.5 L7.2,37.7 A7.2,7.2 0 0 1 14.1,26.6 A7.2,7.2 0 0 1 25.5,20.3 A7.2,7.2 0 0 1 38.5,20.3 A7.2,7.2 0 0 1 49.9,26.6 A7.2,7.2 0 0 1 56.8,37.7 L37,45.5 Z" />
+                <GeometryDrawing Brush="White">
+                    <GeometryDrawing.Geometry>
+                        <RectangleGeometry RadiusX="2.5" RadiusY="2.5" Rect="22,44,20,6.5" />
+                    </GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Geometry="M29.1,42.5 L15.9,28.5 M31.0,42.5 L26.1,22.8 M33.0,42.5 L37.9,22.8 M34.9,42.5 L48.1,28.5">
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#0F7480" EndLineCap="Round" StartLineCap="Round" Thickness="2.6" />
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingImage.Drawing>
+    </DrawingImage>
+</ResourceDictionary>

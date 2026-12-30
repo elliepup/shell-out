@@ -1,20 +1,18 @@
-<Window
+<local:AppWindow
     x:Class="shell_out.UpdateWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:shell_out"
     Width="560"
     Closed="OnClosed"
     Loaded="OnLoaded"
     ResizeMode="NoResize"
     ShowInTaskbar="False"
     SizeToContent="Height"
+    Style="{StaticResource Dialog}"
     WindowStartupLocation="CenterOwner">
-    <Window.Resources>
-        <ResourceDictionary Source="Styles.xaml" />
-    </Window.Resources>
-    <StackPanel Margin="24,16,24,24">
-        <TextBlock x:Name="VersionText" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"
-                   Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+    <StackPanel Margin="24,0,24,24">
+        <TextBlock x:Name="VersionText" MinHeight="18" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" />
 
         <StackPanel x:Name="Choices" IsEnabled="False">
             <Label Margin="0,16,0,6" Content="_Installer" Style="{StaticResource FieldLabel}"
@@ -32,12 +30,12 @@
 
         <ProgressBar x:Name="Progress" Height="4" Margin="0,16,0,0" Maximum="1" Visibility="Hidden" />
         <TextBlock x:Name="StatusText" MinHeight="60" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"
-                   Foreground="{DynamicResource TextFillColorPrimaryBrush}" TextWrapping="Wrap" />
+                   Foreground="{DynamicResource Text}" TextWrapping="Wrap" />
 
         <StackPanel Margin="0,12,0,0" HorizontalAlignment="Right" Orientation="Horizontal">
-            <Button Margin="0,0,8,0" Content="Cancel" IsCancel="True" Style="{StaticResource PressableButton}" />
+            <Button Margin="0,0,8,0" Content="Cancel" IsCancel="True" />
             <Button x:Name="ActionButton" MinWidth="140" Click="OnAction" Content="_Download" IsDefault="True"
                     IsEnabled="False" Style="{StaticResource PrimaryButton}" />
         </StackPanel>
     </StackPanel>
-</Window>
+</local:AppWindow>

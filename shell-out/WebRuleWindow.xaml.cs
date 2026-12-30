@@ -9,7 +9,7 @@ namespace shell_out;
 /// Edits the page a package checks for updates. If the dialog returns true, <see cref="Rule"/> holds a rule
 /// that was tested, or null to stop using a page.
 /// </summary>
-public partial class WebRuleWindow : Window
+public partial class WebRuleWindow : AppWindow
 {
     private readonly ServerClient _server;
     private readonly CancellationTokenSource _cancel = new();

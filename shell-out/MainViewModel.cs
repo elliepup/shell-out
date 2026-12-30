@@ -21,6 +21,28 @@ public abstract class Observable : INotifyPropertyChanged
     protected void Notify(string? name) => PropertyChanged?.Invoke(this, new(name));
 }
 
+/// <summary>Words dates and accounts the way people say them.</summary>
+public static class Friendly
+{
+    public static string Date(DateTimeOffset at)
+    {
+        var date = at.LocalDateTime;
+        var day = (date.Date - DateTime.Today).Days switch
+        {
+            0 => "Today",
+            1 => "Tomorrow",
+            -1 => "Yesterday",
+            _ => date.ToString(date.Year == DateTime.Today.Year ? "MMM d" : "MMM d, yyyy")
+        };
+        return $"{day}, {date:t}";
+    }
+
+    public static string ExactDate(DateTimeOffset at) => at.LocalDateTime.ToString("f");
+
+    /// <summary>Leaves out the domain.</summary>
+    public static string Account(string account) => account[(account.LastIndexOf('\\') + 1)..];
+}
+
 /// <summary>One PC in the current deployment.</summary>
 public sealed class TargetRow(string computer) : Observable
 {
@@ -66,6 +88,7 @@ public sealed class PackageRow(Package package) : Observable
     private bool _hasUpdate;
 
     public Package Package { get; } = package;
+    public string Kind { get; } = InstallerType.IsMsi(package.InstallerPath) ? "MSI" : "EXE";
     public string Status { get => _status; private set => Set(ref _status, value); }
     public bool HasUpdate { get => _hasUpdate; private set => Set(ref _hasUpdate, value); }
 
@@ -91,10 +114,13 @@ public sealed class PackageRow(Package package) : Observable
 /// <summary>A history entry, worded for display.</summary>
 public sealed class HistoryRow(HistoryEntry entry)
 {
-    public string Started { get; } = entry.StartedAt.LocalDateTime.ToString("g");
+    public TargetState State { get; } = TargetRow.StateOf(entry.Result.Status);
+    public string Started { get; } = Friendly.Date(entry.StartedAt);
+    public string StartedExactly { get; } = Friendly.ExactDate(entry.StartedAt);
     public string PackageName { get; } = entry.PackageName;
     public string Computer { get; } = entry.Computer;
     public string StartedBy { get; } = entry.StartedBy;
+    public string Who { get; } = Friendly.Account(entry.StartedBy);
     public string? LogPath { get; } = entry.Result.LogPath;
     public string Message { get; } = entry.Result.Message;
 
@@ -112,8 +138,10 @@ public sealed class HistoryRow(HistoryEntry entry)
 /// <summary>A record of who changed what, worded for display.</summary>
 public sealed class ChangeRow(Change change)
 {
-    public string At { get; } = change.At.LocalDateTime.ToString("g");
+    public string At { get; } = Friendly.Date(change.At);
+    public string AtExactly { get; } = Friendly.ExactDate(change.At);
     public string Account { get; } = change.Account;
+    public string Who { get; } = Friendly.Account(change.Account);
     public string Subject { get; } = change.Subject;
     public string Description { get; } = change.Description;
 }
@@ -122,10 +150,13 @@ public sealed class ChangeRow(Change change)
 public sealed class ScheduleRow(Schedule schedule)
 {
     public Schedule Schedule { get; } = schedule;
-    public string Starts { get; } = $"{schedule.StartAt.LocalDateTime:ddd} {schedule.StartAt.LocalDateTime:g}";
+    public string Starts { get; } = Friendly.Date(schedule.StartAt);
+    public string StartsExactly { get; } = Friendly.ExactDate(schedule.StartAt);
     public string PackageName { get; } = schedule.PackageName;
-    public string Computers { get; } = schedule.Computers.Length == 1 ? schedule.Computers[0] : $"{schedule.Computers.Length} PCs";
+    public string Count { get; } = schedule.Computers.Length == 1 ? "· 1 PC" : $"· {schedule.Computers.Length} PCs";
     public string CreatedBy { get; } = schedule.CreatedBy;
+    public string Who { get; } = Friendly.Account(schedule.CreatedBy);
+    public string RemoveLabel { get; } = schedule.State == ScheduleState.Running ? "Cancel deployment" : "Remove";
 
     public string Status { get; } = schedule.State switch
     {
@@ -153,11 +184,12 @@ public sealed class MainViewModel(ServerClient server) : Observable
     // One refresh at a time, so an older answer can't replace a newer one.
     private readonly SemaphoreSlim _refreshing = new(1);
     private PackageRow? _selectedRow;
-    private ScheduleRow? _selectedSchedule;
     private long? _runId;
     private long _packagesRevision, _historyRevision, _schedulesRevision;
     private string _computers = "", _summary = "", _updateMessage = "", _connectionMessage = "Connecting…", _accountMessage = "";
-    private bool _isConnected, _isStarting, _isRunning, _force, _isChecking;
+    private double _progress;
+    private DateTime _today = DateTime.Today;
+    private bool _isConnected, _hasFailed, _isStarting, _isRunning, _force, _isChecking;
 
     public ServerClient Server => server;
     public ObservableCollection<PackageRow> Packages { get; } = [];
@@ -166,10 +198,19 @@ public sealed class MainViewModel(ServerClient server) : Observable
     public ObservableCollection<ScheduleRow> Schedules { get; } = [];
     public ObservableCollection<ChangeRow> Changes { get; } = [];
 
-    /// <summary>Shows on every tab how many there are.</summary>
-    public string SchedulesLabel => Schedules.Count == 0 ? "Scheduled" : $"Scheduled ({Schedules.Count})";
+    public bool IsConnected
+    {
+        get => _isConnected;
+        private set { Set(ref _isConnected, value); Notify(nameof(ServerStatus)); }
+    }
 
-    public bool IsConnected { get => _isConnected; private set => Set(ref _isConnected, value); }
+    /// <summary>Whether the last try didn't work. False at first, so advice doesn't flash up at every start.</summary>
+    public bool HasFailed
+    {
+        get => _hasFailed;
+        private set { Set(ref _hasFailed, value); Notify(nameof(ServerStatus)); }
+    }
+
     public string ConnectionMessage { get => _connectionMessage; private set => Set(ref _connectionMessage, value); }
 
     /// <summary>Which account deployments use, since that decides which PCs they can reach.</summary>
@@ -180,8 +221,6 @@ public sealed class MainViewModel(ServerClient server) : Observable
         get => _selectedRow;
         set { Set(ref _selectedRow, value); Notify(nameof(HasPackage)); Notify(nameof(CanDeploy)); Notify(nameof(CanSchedule)); }
     }
-
-    public ScheduleRow? SelectedSchedule { get => _selectedSchedule; set => Set(ref _selectedSchedule, value); }
 
     public Package? SelectedPackage => SelectedRow?.Package;
 
@@ -198,6 +237,9 @@ public sealed class MainViewModel(ServerClient server) : Observable
     public bool Force { get => _force; set => Set(ref _force, value); }
 
     public string Summary { get => _summary; private set => Set(ref _summary, value); }
+
+    /// <summary>How much of the current deployment is finished, from 0 to 1.</summary>
+    public double Progress { get => _progress; private set => Set(ref _progress, value); }
 
     public bool IsRunning
     {
@@ -224,12 +266,15 @@ public sealed class MainViewModel(ServerClient server) : Observable
         var count => $"_Deploy to {count} PCs"
     };
 
-    public string ServerLabel => server.Computer == "" ? "Server: this PC" : $"Server: {server.Computer}";
+    /// <summary>Without the domain, so it fits.</summary>
+    public string ServerName => server.Computer == "" ? "This PC" : server.Computer.Split('.')[0];
+    public string ServerDetail => $"Server: {(server.Computer == "" ? "this PC" : server.Computer)}. Click to change it.";
+    public string ServerStatus => IsConnected ? "Connected" : HasFailed ? "Not connected" : "Connecting…";
 
     /// <summary>What to do if there's no connection.</summary>
     public string ConnectionHint => "This window connects by itself once the server is ready." + (server.Computer == ""
-        ? " To set the server up, run ShellOut.Server.exe install as an administrator. If it's on another PC, choose Server at the top."
-        : " To use a different server, choose Server at the top.");
+        ? " To set it up on this PC, run ShellOut.Server.exe install as an administrator. Or choose a server on another PC."
+        : "");
 
     /// <summary>Switches to another server and forgets everything about the old one.</summary>
     public async Task UseServerAsync(ServerClient client)
@@ -248,9 +293,9 @@ public sealed class MainViewModel(ServerClient server) : Observable
             Changes.Clear();
             Summary = "";
             IsRunning = false;
-            Notify(nameof(ServerLabel));
+            Notify(nameof(ServerName));
+            Notify(nameof(ServerDetail));
             Notify(nameof(ConnectionHint));
-            Notify(nameof(SchedulesLabel));
         }
         finally
         {
@@ -275,6 +320,8 @@ public sealed class MainViewModel(ServerClient server) : Observable
         try
         {
             var state = await server.GetStateAsync(_runId);
+            // Load the lists again after midnight, or "Today" would be wrong.
+            if (_today != DateTime.Today) (_today, _historyRevision, _schedulesRevision) = (DateTime.Today, -1, -1);
             if (state.PackagesRevision != _packagesRevision || state.SchedulesRevision != _schedulesRevision)
             {
                 var changes = await server.GetChangesAsync();
@@ -297,27 +344,24 @@ public sealed class MainViewModel(ServerClient server) : Observable
             if (state.SchedulesRevision != _schedulesRevision)
             {
                 var schedules = await server.GetSchedulesAsync();
-                var selected = SelectedSchedule?.Schedule.Id;
                 Schedules.Clear();
                 foreach (var schedule in schedules) Schedules.Add(new(schedule));
-                SelectedSchedule = Schedules.FirstOrDefault(s => s.Schedule.Id == selected) ?? Schedules.FirstOrDefault();
-                Notify(nameof(SchedulesLabel));
                 _schedulesRevision = state.SchedulesRevision;
             }
             CanCheckUpdates = !state.IsCheckingUpdates;
             UpdateMessage = state.IsCheckingUpdates ? "Checking for updates…"
                 : state.UpdateError ?? (state.UpdatesCheckedAt is { } checkedAt
-                    ? $"Checked {checkedAt.LocalDateTime:g}" : "Updates haven't been checked yet.");
+                    ? $"Checked for updates: {Friendly.Date(checkedAt)}" : "Updates haven't been checked yet.");
             AccountMessage = state.Account.EndsWith(@"\SYSTEM", StringComparison.OrdinalIgnoreCase)
                 ? "The server runs as Local System, which usually can't reach other PCs. To change that, open Services, "
                   + "then Shell Out Server > Properties > Log On."
                 : $"The server deploys as {state.Account}.";
-            IsConnected = true;
+            (IsConnected, HasFailed) = (true, false);
         }
         catch (ServerException ex)
         {
             ConnectionMessage = ex.Message;
-            IsConnected = false;
+            (IsConnected, HasFailed) = (false, true);
         }
         finally
         {
@@ -425,6 +469,7 @@ public sealed class MainViewModel(ServerClient server) : Observable
         foreach (var (row, target) in Targets.Zip(run.Targets)) row.Show(target);
 
         var finished = Targets.Count(t => t.IsFinished);
+        Progress = Targets.Count == 0 ? 0 : (double)finished / Targets.Count;
         var failed = Targets.Count(t => t.State == TargetState.Failure);
         var skipped = Targets.Count(t => t.State == TargetState.Skipped);
         var attention = Targets.Count(t => t.State == TargetState.Warning);
