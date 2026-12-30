@@ -18,8 +18,11 @@ public static class ServerHost
     /// <param name="allowed">Accounts that can connect, besides administrators and the one running the server.</param>
     /// <param name="deploy">Replaces the real deployment in tests.</param>
     /// <param name="web">Replaces the internet in tests.</param>
+    /// <param name="isReachable">Replaces the test of whether a PC is on.</param>
+    /// <param name="time">Replaces the clock in tests.</param>
     public static WebApplication Build(DataFolder data, string pipeName, IEnumerable<SecurityIdentifier> allowed,
-        DeployFunction? deploy = null, HttpMessageHandler? web = null)
+        DeployFunction? deploy = null, HttpMessageHandler? web = null,
+        ReachableFunction? isReachable = null, TimeProvider? time = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
         builder.Host.UseWindowsService(options => options.ServiceName = ServiceSetup.ServiceName);
@@ -45,6 +48,10 @@ public static class ServerHost
         var downloader = new InstallerDownloader(catalog, web);
         builder.Services.AddSingleton(new Runs(store, new BatchDeployer(store, deploy, data.Logs)));
         builder.Services.AddHostedService(services => services.GetRequiredService<Runs>());
+        // Added after Runs, so it stops first and doesn't start anything new while deployments are being cancelled.
+        builder.Services.AddSingleton(services => new Scheduler(store, services.GetRequiredService<Runs>(),
+            isReachable ?? Deployer.IsReachableAsync, time ?? TimeProvider.System, services.GetRequiredService<ILogger<Scheduler>>()));
+        builder.Services.AddHostedService(services => services.GetRequiredService<Scheduler>());
         builder.Services.AddSingleton(services =>
             new Updates(store, catalog, downloader, services.GetRequiredService<ILogger<Updates>>()));
         builder.Services.AddHostedService(services => services.GetRequiredService<Updates>());
@@ -60,11 +67,12 @@ public static class ServerHost
         var api = app.MapGroup("/api");
         var runs = app.Services.GetRequiredService<Runs>();
         var updates = app.Services.GetRequiredService<Updates>();
+        var scheduler = app.Services.GetRequiredService<Scheduler>();
         var stopping = app.Lifetime.ApplicationStopping;
         var account = WindowsIdentity.GetCurrent().Name;
 
         api.MapGet("/state", (long? run) => new ServerState(ServerApi.Version, account, updates.Revision, runs.Revision,
-            catalog.DownloadedAt, updates.IsChecking, updates.Error, runs.Get(run)));
+            scheduler.Revision, catalog.DownloadedAt, updates.IsChecking, updates.Error, runs.Get(run)));
 
         api.MapGet("/packages", updates.GetPackages);
         api.MapPost("/packages", (Package package) =>
@@ -75,6 +83,8 @@ public static class ServerHost
         });
         api.MapDelete("/packages/{id:long}", (long id) =>
         {
+            if (store.GetSchedules().Any(s => s.PackageId == id && s.State != ScheduleState.Ended))
+                throw new ServerException("This package has a scheduled deployment. Remove that first, on the Scheduled tab.");
             store.DeletePackage(id);
             updates.PackageChanged(id);
             return Results.NoContent();
@@ -102,6 +112,14 @@ public static class ServerHost
         api.MapPost("/runs/{id:long}/cancel", (long id) =>
         {
             runs.Cancel(id);
+            return Results.NoContent();
+        });
+
+        api.MapGet("/schedules", () => store.GetSchedules());
+        api.MapPost("/schedules", (ScheduleRequest request, HttpContext context) => scheduler.Add(request, GetUser(context)));
+        api.MapDelete("/schedules/{id:long}", (long id) =>
+        {
+            scheduler.Remove(id);
             return Results.NoContent();
         });
 

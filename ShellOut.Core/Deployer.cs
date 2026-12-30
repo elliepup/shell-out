@@ -124,6 +124,20 @@ public static partial class Deployer
             throw new DeployException($"One of the package's checks isn't valid. {problem}");
     }
 
+    /// <summary>A quick test of whether a PC is on.</summary>
+    public static async Task<bool> IsReachableAsync(string computer, CancellationToken cancel = default)
+    {
+        try
+        {
+            await CheckReachableAsync(computer, cancel);
+            return true;
+        }
+        catch (DeployException)
+        {
+            return false;
+        }
+    }
+
     private static async Task CheckReachableAsync(string computer, CancellationToken cancel)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
@@ -135,13 +149,14 @@ public static partial class Deployer
         }
         catch (SocketException ex) when (ex.SocketErrorCode is SocketError.HostNotFound or SocketError.NoData)
         {
-            throw new DeployException($"Couldn't find a PC named {computer}. Check the name.", ex);
+            throw new DeployException($"Couldn't find a PC named {computer}. Check the name.", ex) { IsOffline = true };
         }
         catch (Exception ex) when (ex is SocketException ||
                                    (ex is OperationCanceledException && !cancel.IsCancellationRequested))
         {
             throw new DeployException(
-                $"{computer} didn't respond. It may be off, or its firewall may block file sharing (TCP 445).", ex);
+                $"{computer} didn't respond. It may be off, or its firewall may block file sharing (TCP 445).", ex)
+                { IsOffline = true };
         }
     }
 

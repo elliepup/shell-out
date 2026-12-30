@@ -7,7 +7,7 @@ namespace ShellOut.Core;
 public static class ServerApi
 {
     /// <summary>Raise this when a change would confuse an older app or server.</summary>
-    public const int Version = 1;
+    public const int Version = 2;
     public const string PipeName = "ShellOut";
 
     public static readonly JsonSerializerOptions Json = Configure(new(JsonSerializerDefaults.Web));
@@ -24,12 +24,15 @@ public static class ServerApi
 /// <param name="Account">The Windows account that deployments use.</param>
 /// <param name="Run">The deployment that was asked for, or the latest one.</param>
 public sealed record ServerState(int ApiVersion, string Account, long PackagesRevision, long HistoryRevision,
-    DateTimeOffset? UpdatesCheckedAt, bool IsCheckingUpdates, string? UpdateError, RunState? Run);
+    long SchedulesRevision, DateTimeOffset? UpdatesCheckedAt, bool IsCheckingUpdates, string? UpdateError, RunState? Run);
 
 /// <param name="WebError">Why the package's web page couldn't be checked, if it couldn't.</param>
 public sealed record PackageState(Package Package, UpdateStatus Update, string? WebError);
 
 public sealed record RunRequest(long PackageId, string[] Computers, bool Force);
+
+/// <param name="RetryMinutes">How long after the start to keep trying PCs that are off, or 0 to try once.</param>
+public sealed record ScheduleRequest(long PackageId, string[] Computers, bool Force, DateTimeOffset StartAt, int RetryMinutes);
 
 /// <summary>A deployment of one package to some PCs.</summary>
 public sealed record RunState(long Id, string PackageName, bool IsFinished, RunTarget[] Targets);
