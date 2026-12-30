@@ -26,6 +26,13 @@ public partial class MainWindow : Window
 
     private async void OnCheckUpdates(object sender, RoutedEventArgs e) => await _model.CheckForUpdatesAsync();
 
+    private void OnUpdate(object sender, RoutedEventArgs e)
+    {
+        if (_model.SelectedPackage is not { } package) return;
+        var dialog = new UpdateWindow(package, _model.Downloader, WingetDownloader.DefaultFolder) { Owner = this };
+        if (dialog.ShowDialog() == true) _model.SavePackage(dialog.Package);
+    }
+
     private async void OnDeploy(object sender, RoutedEventArgs e) => await _model.DeployAsync();
 
     private async void OnRetry(object sender, RoutedEventArgs e) => await _model.RetryAsync();

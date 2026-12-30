@@ -141,6 +141,7 @@ public sealed class MainViewModel : Observable
     {
         _store = store;
         Catalog = catalog;
+        Downloader = new WingetDownloader(catalog);
         _deployer = new BatchDeployer(store, deploy);
         _clock.Tick += (_, _) => { foreach (var target in Targets) target.Tick(); };
         LoadPackages(selectId: null);
@@ -151,6 +152,7 @@ public sealed class MainViewModel : Observable
     }
 
     public WingetCatalog Catalog { get; }
+    public WingetDownloader Downloader { get; }
     public ObservableCollection<PackageRow> Packages { get; } = [];
     public ObservableCollection<TargetRow> Targets { get; } = [];
     public ObservableCollection<HistoryRow> History { get; } = [];

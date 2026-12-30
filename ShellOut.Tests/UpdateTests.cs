@@ -59,7 +59,7 @@ public sealed class UpdateTests : IDisposable
         Assert.Single(_folder.GetFiles());
     }
 
-    private byte[] BuildCatalog()
+    private byte[] BuildCatalog(byte[]? vlcHash = null)
     {
         var path = Path.Combine(_folder.FullName, "source.db");
         using (var connection = new SqliteConnection($"Data Source={path};Pooling=False"))
@@ -67,14 +67,15 @@ public sealed class UpdateTests : IDisposable
             connection.Open();
             using var command = connection.CreateCommand();
             command.CommandText = """
-                CREATE TABLE packages (rowid INTEGER PRIMARY KEY, id TEXT, name TEXT, moniker TEXT, latest_version TEXT);
+                CREATE TABLE packages (rowid INTEGER PRIMARY KEY, id TEXT, name TEXT, moniker TEXT, latest_version TEXT, hash BLOB);
                 CREATE TABLE productcodes2 (productcode TEXT, package INT64);
                 CREATE TABLE upgradecodes2 (upgradecode TEXT, package INT64);
-                INSERT INTO packages VALUES (1, 'Other.VlcRemote', 'Remote for VLC', NULL, '1.0'),
-                    (2, 'VideoLAN.VLC', 'VLC media player', 'vlc', '3.0.24'), (3, '7zip.7zip', '7-Zip', '7zip', '26.07');
+                INSERT INTO packages VALUES (1, 'Other.VlcRemote', 'Remote for VLC', NULL, '1.0', x''),
+                    (2, 'VideoLAN.VLC', 'VLC media player', 'vlc', '3.0.24', $hash), (3, '7zip.7zip', '7-Zip', '7zip', '26.07', x'');
                 INSERT INTO upgradecodes2 VALUES ('{abc}', 2), ('{shared}', 1), ('{shared}', 2);
                 INSERT INTO productcodes2 VALUES ('{vlc}', 2);
                 """;
+            command.Parameters.AddWithValue("$hash", vlcHash ?? []);
             command.ExecuteNonQuery();
         }
         using var output = new MemoryStream();

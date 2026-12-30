@@ -1,0 +1,43 @@
+<Window
+    x:Class="shell_out.UpdateWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Width="560"
+    Closed="OnClosed"
+    Loaded="OnLoaded"
+    ResizeMode="NoResize"
+    ShowInTaskbar="False"
+    SizeToContent="Height"
+    WindowStartupLocation="CenterOwner">
+    <Window.Resources>
+        <ResourceDictionary Source="Styles.xaml" />
+    </Window.Resources>
+    <StackPanel Margin="24,16,24,24">
+        <TextBlock x:Name="VersionText" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"
+                   Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+
+        <StackPanel x:Name="Choices" IsEnabled="False">
+            <Label Margin="0,16,0,6" Content="_Installer" Style="{StaticResource FieldLabel}"
+                   Target="{Binding ElementName=InstallerList}" />
+            <ComboBox x:Name="InstallerList" HorizontalAlignment="Stretch" DisplayMemberPath="Description"
+                      SelectionChanged="OnInstallerChanged" />
+            <!-- Fixed heights below, so the buttons don't move as the text changes. -->
+            <TextBlock x:Name="UrlText" Height="32" Style="{StaticResource Hint}" TextTrimming="CharacterEllipsis" />
+
+            <Label Margin="0,12,0,6" Content="Installer _options" Style="{StaticResource FieldLabel}"
+                   Target="{Binding ElementName=OptionsBox}" />
+            <TextBox x:Name="OptionsBox" />
+            <TextBlock x:Name="ChecksText" MinHeight="16" Style="{StaticResource Hint}" />
+        </StackPanel>
+
+        <ProgressBar x:Name="Progress" Height="4" Margin="0,16,0,0" Maximum="1" Visibility="Hidden" />
+        <TextBlock x:Name="StatusText" MinHeight="60" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"
+                   Foreground="{DynamicResource TextFillColorPrimaryBrush}" TextWrapping="Wrap" />
+
+        <StackPanel Margin="0,12,0,0" HorizontalAlignment="Right" Orientation="Horizontal">
+            <Button Margin="0,0,8,0" Content="Cancel" IsCancel="True" Style="{StaticResource PressableButton}" />
+            <Button x:Name="ActionButton" MinWidth="140" Click="OnAction" Content="_Download" IsDefault="True"
+                    IsEnabled="False" Style="{StaticResource PrimaryButton}" />
+        </StackPanel>
+    </StackPanel>
+</Window>

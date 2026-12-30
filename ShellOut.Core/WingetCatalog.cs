@@ -14,11 +14,13 @@ public sealed class CatalogException(string message, Exception inner) : Exceptio
 /// </summary>
 public sealed class WingetCatalog(string path, HttpMessageHandler? handler = null)
 {
-    private const string Address = "https://cdn.winget.microsoft.com/cache/source2.msix";
+    internal const string BaseAddress = "https://cdn.winget.microsoft.com/cache/";
     private const long MaxSize = 200 * 1024 * 1024;
 
     private readonly Lock _lock = new();
-    private readonly HttpClient _http = new(handler ?? new HttpClientHandler
+    private readonly HttpClient _http = CreateClient(handler);
+
+    internal static HttpClient CreateClient(HttpMessageHandler? handler) => new(handler ?? new HttpClientHandler
     {
         // Some networks need the user's Windows sign-in to get through their proxy.
         DefaultProxyCredentials = System.Net.CredentialCache.DefaultCredentials
@@ -27,6 +29,11 @@ public sealed class WingetCatalog(string path, HttpMessageHandler? handler = nul
         Timeout = TimeSpan.FromMinutes(2),
         MaxResponseContentBufferSize = MaxSize
     };
+
+    /// <summary>Explains certificate problems, which .NET otherwise hides in an inner error.</summary>
+    internal static string Describe(Exception ex) => ex.InnerException is System.Security.Authentication.AuthenticationException
+        ? "Windows doesn't trust the server's security certificate. A web filter on your network may be blocking the site."
+        : ex.Message;
 
     public static string DefaultPath => Path.Combine(Path.GetDirectoryName(Store.DefaultPath)!, "winget.db");
 
@@ -41,7 +48,7 @@ public sealed class WingetCatalog(string path, HttpMessageHandler? handler = nul
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
             // The download is a zip file with a SQLite database inside.
-            using var zip = new ZipArchive(new MemoryStream(await _http.GetByteArrayAsync(Address, cancel)));
+            using var zip = new ZipArchive(new MemoryStream(await _http.GetByteArrayAsync(BaseAddress + "source2.msix", cancel)));
             var entry = zip.GetEntry("Public/index.db") ?? throw new InvalidDataException("The catalog's format has changed.");
             if (entry.Length > MaxSize) throw new InvalidDataException("The catalog is unexpectedly large.");
             await using (var source = entry.Open())
@@ -49,14 +56,14 @@ public sealed class WingetCatalog(string path, HttpMessageHandler? handler = nul
                 await source.CopyToAsync(target, cancel);
 
             // Make sure it's usable before replacing the copy we have.
-            Query(temporary, "SELECT id, name, latest_version FROM packages LIMIT 1");
+            Query(temporary, "SELECT id, name, latest_version, hash FROM packages LIMIT 1", r => r.GetString(0));
             lock (_lock) File.Move(temporary, path, overwrite: true);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException
                                        or UnauthorizedAccessException or SqliteException
                                    || (ex is OperationCanceledException && !cancel.IsCancellationRequested))
         {
-            throw new CatalogException($"Couldn't download the winget catalog: {ex.Message}", ex);
+            throw new CatalogException($"Couldn't download the winget catalog: {Describe(ex)}", ex);
         }
         finally
         {
@@ -67,6 +74,10 @@ public sealed class WingetCatalog(string path, HttpMessageHandler? handler = nul
 
     public WingetPackage? Find(string id) =>
         Read("SELECT id, name, latest_version FROM packages WHERE id = $id COLLATE NOCASE", ("$id", id)).FirstOrDefault();
+
+    /// <summary>The hash of the app's version list, which leads to its installers.</summary>
+    internal byte[] GetHash(string id) =>
+        Read("SELECT hash FROM packages WHERE id = $id", r => (byte[])r[0], ("$id", id)).Single();
 
     /// <summary>Matches an MSI by its built-in codes. Returns null unless exactly one app matches.</summary>
     public WingetPackage? FindByMsi(MsiInfo msi)
@@ -102,11 +113,14 @@ public sealed class WingetCatalog(string path, HttpMessageHandler? handler = nul
             """, parameters);
     }
 
-    private List<WingetPackage> Read(string sql, params (string, object)[] parameters)
+    private List<WingetPackage> Read(string sql, params (string, object)[] parameters) =>
+        Read(sql, r => new WingetPackage(r.GetString(0), r.GetString(1), r.GetString(2)), parameters);
+
+    private List<T> Read<T>(string sql, Func<SqliteDataReader, T> read, params (string, object)[] parameters)
     {
         try
         {
-            lock (_lock) return File.Exists(path) ? Query(path, sql, parameters) : [];
+            lock (_lock) return File.Exists(path) ? Query(path, sql, read, parameters) : [];
         }
         catch (SqliteException ex)
         {
@@ -114,7 +128,8 @@ public sealed class WingetCatalog(string path, HttpMessageHandler? handler = nul
         }
     }
 
-    private static List<WingetPackage> Query(string path, string sql, params (string, object)[] parameters)
+    private static List<T> Query<T>(string path, string sql, Func<SqliteDataReader, T> read,
+        params (string, object)[] parameters)
     {
         // Without pooling, the file is released right away so it can be replaced.
         using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
@@ -126,8 +141,8 @@ public sealed class WingetCatalog(string path, HttpMessageHandler? handler = nul
         command.CommandText = sql;
         foreach (var (name, value) in parameters) command.Parameters.AddWithValue(name, value);
         using var reader = command.ExecuteReader();
-        var results = new List<WingetPackage>();
-        while (reader.Read()) results.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+        var results = new List<T>();
+        while (reader.Read()) results.Add(read(reader));
         return results;
     }
 }
