@@ -36,6 +36,16 @@ and schedule a sequence like a package.
   passwords in them**.
 - If the server stops partway through, the remaining steps don't run. History shows which step each PC was on.
 
+## Deploy to groups of PCs
+
+On the **Computers** page, save PCs you often deploy to together as a group. Type a list, or use a group or
+organizational unit from Active Directory. Then choose it under **Groups** on the Deploy page.
+
+- When you deploy to a group, you see exactly which PCs are in it and confirm before anything starts.
+- A scheduled deployment looks up its groups when it starts, so it includes PCs added since you scheduled it. **Anyone who
+  can change a group in Active Directory can change which PCs it deploys to.**
+- Groups inside a group are included, and disabled PCs are left out. The server looks in its own domain.
+
 ## Find things
 
 Give packages and sequences a **group** to list them together. Right-click one to move it, or a group's heading to

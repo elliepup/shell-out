@@ -94,6 +94,25 @@ public sealed class ServerClient(string computer = "", string pipeName = ServerA
 
     public Task CancelRunAsync(long id) => SendAsync(HttpMethod.Post, $"runs/{id}/cancel");
 
+    public Task<ComputerGroup[]> GetComputerGroupsAsync(CancellationToken cancel = default) =>
+        SendAsync<ComputerGroup[]>(HttpMethod.Get, "computer-groups", null, cancel);
+
+    public Task<ComputerGroup> SaveComputerGroupAsync(ComputerGroup group) =>
+        SendAsync<ComputerGroup>(HttpMethod.Post, "computer-groups", group, default);
+
+    public Task DeleteComputerGroupAsync(long id) => SendAsync(HttpMethod.Delete, $"computer-groups/{id}");
+
+    /// <summary>The PCs in these groups right now, along with any others.</summary>
+    public Task<string[]> GetComputersAsync(ComputersRequest request) =>
+        SendAsync<string[]>(HttpMethod.Post, "computers", request, default);
+
+    /// <summary>Finds groups and organizational units in Active Directory.</summary>
+    public Task<DirectoryGroup[]> SearchDirectoryAsync(string text, CancellationToken cancel = default) =>
+        SendAsync<DirectoryGroup[]>(HttpMethod.Get, $"directory?search={Uri.EscapeDataString(text)}", null, cancel);
+
+    public Task<string[]> GetDirectoryComputersAsync(DirectoryGroup group, CancellationToken cancel = default) =>
+        SendAsync<string[]>(HttpMethod.Post, "directory/computers", group, cancel);
+
     public Task<Schedule[]> GetSchedulesAsync(CancellationToken cancel = default) =>
         SendAsync<Schedule[]>(HttpMethod.Get, "schedules", null, cancel);
 

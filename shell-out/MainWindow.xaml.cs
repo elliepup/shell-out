@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -26,6 +27,13 @@ public partial class MainWindow : AppWindow
         _settings = AppSettings.Read(settingsPath);
         foreach (var choice in AppearanceChoices.Children.OfType<RadioButton>())
             choice.IsChecked = (Appearance)choice.Tag == _settings.Appearance;
+        // Lines up with the box below the button, because the button changes width as groups are chosen.
+        // The size given here leaves out the 12 px margin for the shadow, but the position includes it.
+        GroupsPopup.CustomPopupPlacementCallback = (popup, target, _) =>
+        {
+            var margin = popup.Width * 12 / 280;
+            return [new(new(target.Width - popup.Width - margin, 0), PopupPrimaryAxis.Horizontal)];
+        };
         _model.History.StartedOver += () => ScrollToTop(HistoryList);
         _model.Changes.StartedOver += () => ScrollToTop(ChangeList);
         _model.CollapsedGroupsChanged += groups => SaveSettings(_settings with { CollapsedGroups = groups });
@@ -151,12 +159,53 @@ public partial class MainWindow : AppWindow
             });
     }
 
-    private async void OnDeploy(object sender, RoutedEventArgs e) => await TryAsync(_model.DeployAsync);
+    private async void OnDeploy(object sender, RoutedEventArgs e) => await TryAsync(() => _model.DeployAsync(
+        (item, computers, force) => new ConfirmDeployWindow(item.Name, computers, force) { Owner = this }.ShowDialog() == true));
+
+    private async void OnAddComputerGroup(object sender, RoutedEventArgs e)
+    {
+        GroupsButton.IsChecked = false;
+        await EditComputerGroupAsync(new(0, "", []));
+    }
+
+    private void OnManageComputerGroups(object sender, RoutedEventArgs e)
+    {
+        GroupsButton.IsChecked = false;
+        Tabs.SelectedItem = ComputersTab;
+    }
+
+    private async void OnEditComputerGroup(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is ComputerGroupRow { Group: var group }) await EditComputerGroupAsync(group);
+    }
+
+    private async Task EditComputerGroupAsync(ComputerGroup group)
+    {
+        if (new ComputerGroupWindow(group, _model.Server) { Owner = this }.ShowDialog() == true) await _model.RefreshAsync();
+    }
+
+    private async void OnRemoveComputerGroup(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not ComputerGroupRow { Group: var group }) return;
+        if (MessageWindow.Ask(this, $"Remove {group.Name}?", group.Directory is null
+                ? "Nothing on the PCs changes. The Changes page keeps a record of which ones were in it."
+                : "Nothing changes on the PCs or in Active Directory.", "Remove"))
+            await TryAsync(() => _model.DeleteComputerGroupAsync(group));
+    }
+
+    private void OnGroupsKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape) return;
+        GroupsButton.IsChecked = false;
+        GroupsButton.Focus();
+        e.Handled = true;
+    }
 
     private async void OnSchedule(object sender, RoutedEventArgs e)
     {
         if (!_model.CanSchedule) return;
-        var dialog = new ScheduleWindow(_model.SelectedRow!, BatchDeployer.ParseComputers(_model.Computers), _model.Force,
+        var dialog = new ScheduleWindow(_model.SelectedRow!, BatchDeployer.ParseComputers(_model.Computers),
+            _model.ChosenGroups, _model.Force,
             _model.Server) { Owner = this };
         if (dialog.ShowDialog() != true) return;
         await _model.RefreshAsync();

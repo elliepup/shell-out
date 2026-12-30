@@ -22,11 +22,12 @@ public static class ServerHost
     /// <param name="isReachable">Replaces the test of whether a PC is on.</param>
     /// <param name="time">Replaces the clock in tests.</param>
     /// <param name="runScript">Replaces really running scripts in tests.</param>
+    /// <param name="directory">Replaces Active Directory in tests.</param>
     /// <param name="allowRemote">Lets the same accounts connect from other PCs.</param>
     public static WebApplication Build(DataFolder data, string pipeName, IEnumerable<SecurityIdentifier> allowed,
         DeployFunction? deploy = null, HttpMessageHandler? web = null,
         ReachableFunction? isReachable = null, TimeProvider? time = null, bool allowRemote = false,
-        ScriptFunction? runScript = null)
+        ScriptFunction? runScript = null, IComputerDirectory? directory = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
         builder.Host.UseWindowsService(options => options.ServiceName = ServiceSetup.ServiceName);
@@ -51,10 +52,12 @@ public static class ServerHost
         var catalog = new WingetCatalog(data.Catalog, web);
         var downloader = new InstallerDownloader(catalog, web);
         var deployer = new BatchDeployer(store, deploy, data.Logs, runScript);
+        directory ??= new ActiveDirectory();
+        var groups = new ComputerGroups(store, directory);
         builder.Services.AddSingleton(new Runs(store, deployer));
         builder.Services.AddHostedService(services => services.GetRequiredService<Runs>());
         // Added after Runs, so it stops first and doesn't start anything new while deployments are being cancelled.
-        builder.Services.AddSingleton(services => new Scheduler(store, services.GetRequiredService<Runs>(),
+        builder.Services.AddSingleton(services => new Scheduler(store, services.GetRequiredService<Runs>(), groups,
             isReachable ?? Deployer.IsReachableAsync, time ?? TimeProvider.System, services.GetRequiredService<ILogger<Scheduler>>()));
         builder.Services.AddHostedService(services => services.GetRequiredService<Scheduler>());
         builder.Services.AddSingleton(services =>
@@ -64,12 +67,12 @@ public static class ServerHost
         var app = builder.Build();
         app.Use(ReportErrorsAsync);
         app.Use(CheckCallerAsync);
-        Map(app, data, store, catalog, downloader, deployer);
+        Map(app, data, store, catalog, downloader, deployer, groups, directory);
         return app;
     }
 
     private static void Map(WebApplication app, DataFolder data, Store store, WingetCatalog catalog, InstallerDownloader downloader,
-        BatchDeployer deployer)
+        BatchDeployer deployer, ComputerGroups groups, IComputerDirectory directory)
     {
         var api = app.MapGroup("/api");
         var runs = app.Services.GetRequiredService<Runs>();
@@ -169,6 +172,28 @@ public static class ServerHost
                 if (change != "") store.AddChange(GetUser(context), area, name, change);
             }
         });
+
+        api.MapGet("/computer-groups", groups.GetAll);
+        api.MapPost("/computer-groups", (ComputerGroup group, HttpContext context) =>
+        {
+            group = groups.Save(group, GetUser(context));
+            updates.Changed();
+            return group;
+        });
+        api.MapDelete("/computer-groups/{id:long}", (long id, HttpContext context) =>
+        {
+            groups.Delete(id, GetUser(context));
+            updates.Changed();
+            return Results.NoContent();
+        });
+        api.MapPost("/computers", (ComputersRequest request) =>
+        {
+            var computers = groups.Resolve(request.GroupIds, request.Computers, out var hasChanged);
+            if (hasChanged) updates.Changed();
+            return computers;
+        });
+        api.MapGet("/directory", (string? search) => directory.Search(search ?? ""));
+        api.MapPost("/directory/computers", (DirectoryGroup group) => directory.GetComputers(group));
 
         api.MapPost("/installers", async (string name, HttpRequest request, CancellationToken cancel) =>
             Results.Json(await SaveUploadAsync(data, name, request.Body, cancel), ServerApi.Json));
@@ -342,7 +367,7 @@ public static class ServerHost
         }
         catch (Exception ex) when (!context.Response.HasStarted)
         {
-            var isExpected = ex is ServerException or CatalogException;
+            var isExpected = ex is ServerException or CatalogException or DirectoryException;
             if (!isExpected)
                 context.RequestServices.GetRequiredService<ILogger<Runs>>().LogError(ex, "{Path} failed", context.Request.Path);
             context.Response.StatusCode = isExpected ? StatusCodes.Status400BadRequest : StatusCodes.Status500InternalServerError;

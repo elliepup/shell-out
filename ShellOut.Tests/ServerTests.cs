@@ -20,6 +20,7 @@ public sealed class ServerTests : IAsyncLifetime
     private readonly DataFolder _data;
     private DeployFunction _deploy = (_, _, _) => Task.FromResult(new DeployResult(DeploymentStatus.Succeeded, "ok"));
     private ScriptFunction _runScript = (_, _, _) => Task.FromResult(new ScriptResult(0));
+    private readonly FakeDirectory _directory = new();
     private WebApplication? _server;
 
     public ServerTests()
@@ -41,7 +42,7 @@ public sealed class ServerTests : IAsyncLifetime
     private async Task StartAsync()
     {
         _server = ServerHost.Build(_data, _pipe, [], (request, progress, cancel) => _deploy(request, progress, cancel), _web,
-            runScript: (request, progress, cancel) => _runScript(request, progress, cancel));
+            runScript: (request, progress, cancel) => _runScript(request, progress, cancel), directory: _directory);
         await _server.StartAsync();
     }
 
@@ -457,6 +458,47 @@ public sealed class ServerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SavesComputerGroups()
+    {
+        var revision = (await _client.GetStateAsync(null)).PackagesRevision;
+        var desk = await _client.SaveComputerGroupAsync(new(0, " Desk ", ["PC-1, PC-2", "pc-1"]));
+        Assert.Equal(("Desk", 2), (desk.Name, desk.Computers.Length));
+        Assert.NotEqual(revision, (await _client.GetStateAsync(null)).PackagesRevision);
+        _directory.Computers = ["LAB-1"];
+        // What the app says is in it doesn't count.
+        var lab = await _client.SaveComputerGroupAsync(new(0, "Lab", ["EVIL"]) { Directory = FakeDirectory.Lab });
+        Assert.Equal(["LAB-1"], lab.Computers);
+        Assert.Equal([("Desk", null), ("Lab", FakeDirectory.Lab)], (await _client.GetComputerGroupsAsync()).Select(g => (g.Name, g.Directory)));
+
+        _directory.Computers = ["LAB-1", "PC-2"];
+        Assert.Equal(["PC-9", "PC-1", "PC-2", "LAB-1"], await _client.GetComputersAsync(new([desk.Id, lab.Id], ["PC-9"])));
+        Assert.Equal(2, (await _client.GetComputerGroupsAsync())[1].Computers.Length); // Remembered.
+        _directory.IsDown = true;
+        Assert.Contains("Active Directory", (await Assert.ThrowsAsync<ServerException>(() => _client.GetComputersAsync(new([lab.Id], [])))).Message);
+        await Assert.ThrowsAsync<ServerException>(() => _client.GetComputersAsync(new([999], ["PC-1"])));
+
+        foreach (var bad in new ComputerGroup[] { new(0, "", ["PC-1"]), new(0, "Empty", []), new(0, "DESK", ["PC-1"]), new(999, "Gone", ["PC-1"]) })
+            await Assert.ThrowsAsync<ServerException>(() => _client.SaveComputerGroupAsync(bad));
+
+        await _client.SaveComputerGroupAsync(desk with { Computers = ["PC-2", "PC-3"] });
+        await _client.DeleteComputerGroupAsync(desk.Id);
+        await _client.DeleteComputerGroupAsync(desk.Id);
+        Assert.Equal(["Removed. It had PC-2, PC-3", "Added PC-3; Took out PC-1",
+                "Added, with Lab PCs from Active Directory (example.com/PCs)", "Added, with PC-1, PC-2"],
+            (await _client.GetChangesAsync(new(Area: ChangeArea.ComputerGroup))).Items.Select(c => c.Description));
+    }
+
+    [Fact]
+    public void SearchTextCannotChangeADirectorySearch() =>
+        Assert.Equal(@"\2a\29\28objectClass=\5cx", ActiveDirectory.Escape(@"*)(objectClass=\x"));
+
+    [Theory]
+    [InlineData("OU=Lab,OU=PCs,DC=example,DC=com", "example.com/PCs")]
+    [InlineData(@"CN=A\, B,CN=Users\, All,DC=example,DC=com", "example.com/Users, All")]
+    public void DescribesWhereDirectoryGroupsAre(string path, string expected) =>
+        Assert.Equal(expected, ActiveDirectory.DescribeLocation(path));
+
+    [Fact]
     public async Task FiltersChanges()
     {
         var package = await AddPackageAsync("7-Zip");
@@ -467,7 +509,7 @@ public sealed class ServerTests : IAsyncLifetime
 
         var page = await _client.GetChangesAsync();
         Assert.Equal(5, page.Total);
-        Assert.Equal([2, 1, 1, 1], Enum.GetValues<ChangeArea>().Select(a => page.Counts[a]));
+        Assert.Equal([2, 1, 1, 1, 0], Enum.GetValues<ChangeArea>().Select(a => page.Counts.GetValueOrDefault(a)));
         Assert.Equal([WindowsIdentity.GetCurrent().Name], page.People);
         // The other categories are still counted, so the app can show them.
         page = await _client.GetChangesAsync(new(Area: ChangeArea.Schedule));

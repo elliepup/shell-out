@@ -11,7 +11,7 @@
     Style="{StaticResource Dialog}"
     WindowStartupLocation="CenterOwner">
     <StackPanel Margin="24,0,24,24">
-        <TextBlock x:Name="ComputersText" MaxHeight="48" Margin="0" Style="{StaticResource Hint}" TextTrimming="CharacterEllipsis" />
+        <TextBlock x:Name="ComputersText" MaxHeight="80" Margin="0" Style="{StaticResource Hint}" TextTrimming="CharacterEllipsis" />
 
         <Grid Margin="0,16,0,0">
             <Grid.ColumnDefinitions>

@@ -9,16 +9,19 @@ public partial class ScheduleWindow : AppWindow
     private readonly ServerClient _server;
     private readonly ItemRow _item;
     private readonly string[] _computers;
+    private readonly ComputerGroup[] _groups;
     private readonly bool _force;
 
     private sealed record RetryChoice(string Text, int Minutes);
 
-    public ScheduleWindow(ItemRow item, string[] computers, bool force, ServerClient server)
+    public ScheduleWindow(ItemRow item, string[] computers, ComputerGroup[] groups, bool force, ServerClient server)
     {
         InitializeComponent();
-        (_item, _computers, _force, _server) = (item, computers, force, server);
-        Title = $"Deploy {item.Name} to {(computers.Length == 1 ? "1 PC" : $"{computers.Length} PCs")}";
-        ComputersText.Text = string.Join(", ", computers) + (force ? "\nReinstalls packages on PCs that already have them." : "");
+        (_item, _computers, _groups, _force, _server) = (item, computers, groups, force, server);
+        var count = computers.Concat(groups.SelectMany(g => g.Computers)).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        Title = groups.Length > 0 ? $"Schedule {item.Name}" : $"Deploy {item.Name} to {Friendly.Count(count)}";
+        ComputersText.Text = string.Join(", ", groups.Select(g => g.Name).Concat(computers))
+            + (groups.Length > 0 ? $"\n{Friendly.Count(count)} now. The PCs in a group are looked up when the deployment starts." : "") + (force ? "\nReinstalls packages on PCs that already have them." : "");
         RetryList.ItemsSource = new RetryChoice[]
         {
             new("Skip it", 0), new("Keep trying for 1 hour", 60), new("Keep trying for 4 hours", 240),
@@ -73,7 +76,8 @@ public partial class ScheduleWindow : AppWindow
         SaveButton.IsEnabled = false;
         try
         {
-            await _server.AddScheduleAsync(new(_item.Id, _computers, _force, new DateTimeOffset(start), retry.Minutes, _item.ItemKind));
+            await _server.AddScheduleAsync(new(_item.Id, _computers, _force, new DateTimeOffset(start), retry.Minutes, _item.ItemKind,
+                [.. _groups.Select(g => g.Id)]));
             if (IsVisible) DialogResult = true;
         }
         catch (ServerException ex)
