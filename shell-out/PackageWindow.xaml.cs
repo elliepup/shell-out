@@ -15,17 +15,21 @@ public partial class PackageWindow : Window
     private readonly ObservableCollection<Check> _checks;
 
     private readonly WingetCatalog _catalog;
+    private readonly WebChecker _webChecker;
+    private WebRule? _web;
+    private string _webVersion = "";
 
-    public PackageWindow(Package package, WingetCatalog catalog)
+    public PackageWindow(Package package, WingetCatalog catalog, WebChecker webChecker)
     {
         InitializeComponent();
-        _catalog = catalog;
+        (_catalog, _webChecker) = (catalog, webChecker);
         Package = package;
         Title = package.Id == 0 ? "Add package" : "Edit package";
         (NameBox.Text, OptionsBox.Text, InstallerBox.Text) = (package.Name, package.Arguments, package.InstallerPath);
         ShowOptionsHint();
         CodesBox.Text = string.Join(", ", package.SuccessCodes);
         (VersionBox.Text, WingetBox.Text) = (package.Version, package.WingetId);
+        UseWebPage(package.Web, package.WebVersion);
         if (package.Id == 0 && package.InstallerPath != "") SuggestDetails(package.InstallerPath);
         // Packages saved before versions were recorded.
         else if (package.Version == "") VersionBox.Text = InstallerType.ReadVersion(package.InstallerPath) ?? "";
@@ -51,12 +55,31 @@ public partial class PackageWindow : Window
         if (dialog.ShowDialog() == true) WingetBox.Text = dialog.Selected!.Id;
     }
 
+    private void OnWebPage(object sender, RoutedEventArgs e)
+    {
+        var dialog = new WebRuleWindow(_web, _webChecker) { Owner = this };
+        if (dialog.ShowDialog() == true) UseWebPage(dialog.Rule, dialog.Version);
+    }
+
+    /// <summary>A package checks either winget or a page, so choosing one clears the other.</summary>
+    private void UseWebPage(WebRule? rule, string version)
+    {
+        if (rule is not null) WingetBox.Text = "";
+        (_web, _webVersion) = (rule, version);
+        WebText.Text = rule is null ? "Not in winget? Use a web page instead." : $"Checks {rule.PageUrl}";
+    }
+
+    private void OnWingetChanged(object sender, TextChangedEventArgs e)
+    {
+        if (WingetBox.Text.Trim() != "") UseWebPage(null, "");
+    }
+
     /// <summary>Fills in what we can learn from a newly chosen installer.</summary>
     private void SuggestDetails(string path)
     {
         SuggestOptions(path);
         VersionBox.Text = InstallerType.ReadVersion(path) ?? "";
-        if (WingetBox.Text.Trim() != "" || !InstallerType.IsMsi(path)) return;
+        if (WingetBox.Text.Trim() != "" || _web is not null || !InstallerType.IsMsi(path)) return;
         try
         {
             WingetBox.Text = _catalog.FindByMsi(MsiInfo.Read(path))?.Id ?? "";
@@ -163,6 +186,8 @@ public partial class PackageWindow : Window
                 Arguments = OptionsBox.Text.Trim(),
                 Version = VersionBox.Text.Trim(),
                 WingetId = wingetId,
+                Web = _web,
+                WebVersion = _webVersion,
                 SuccessCodes = codes,
                 Checks = [.. _checks]
             };

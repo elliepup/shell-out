@@ -23,7 +23,17 @@ public sealed class UpdateTests : IDisposable
     [InlineData("VideoLAN.VLC", "3.1", "3.0.24", UpdateState.UpToDate)]
     public void ComparesWithLatest(string id, string version, string? latest, UpdateState expected) =>
         Assert.Equal(expected, UpdateStatus.Of(new(0, "VLC", "a.exe", "") { Version = version, WingetId = id },
-            latest is null ? null : new(id, "VLC", latest)).State);
+            latest).State);
+
+    [Theory]
+    [InlineData("", UpdateState.NotFound)]
+    [InlineData("3.0.24", UpdateState.Available)]
+    [InlineData("3.0.23", UpdateState.UpToDate)]
+    public void ComparesWithWebPage(string webVersion, UpdateState expected) =>
+        Assert.Equal(expected, UpdateStatus.Of(new(0, "VLC", "a.exe", "")
+        {
+            Version = "3.0.23", Web = new("https://example.com", "Version", "x64"), WebVersion = webVersion
+        }, null).State);
 
     [Fact]
     public async Task DownloadsAndSearchesTheCatalog()

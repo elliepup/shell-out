@@ -24,6 +24,16 @@ public sealed record InstallerType(string Name, string? SilentOptions)
 
     public static bool IsSupported(string path) => IsMsi(path) || path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Checks the bytes that every MSI or EXE file starts with.</summary>
+    public static bool LooksLike(string path, bool isMsi)
+    {
+        byte[] expected = isMsi ? [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1] : [(byte)'M', (byte)'Z'];
+        using var stream = File.OpenRead(path);
+        var actual = new byte[expected.Length];
+        return stream.ReadAtLeast(actual, actual.Length, throwOnEndOfStream: false) == actual.Length
+            && actual.SequenceEqual(expected);
+    }
+
     /// <returns>The version in the file's details, or null if it has none or can't be read.</returns>
     public static string? ReadVersion(string path)
     {

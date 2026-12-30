@@ -67,13 +67,18 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <TextBox x:Name="WingetBox" />
+            <TextBox x:Name="WingetBox" TextChanged="OnWingetChanged" />
+            <Button Grid.Column="2" Margin="8,0,0,0" Click="OnWebPage" Content="Web _page…"
+                    Style="{StaticResource PressableButton}" />
             <Button Grid.Column="1" Margin="8,0,0,0" Click="OnFindWinget" Content="_Find…"
                     Style="{StaticResource PressableButton}" />
         </Grid>
 
-        <Label Margin="0,16,0,6" Content="_Checks (optional)" Style="{StaticResource FieldLabel}"
+        <TextBlock x:Name="WebText" Height="16" Style="{StaticResource Hint}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+
+        <Label Margin="0,12,0,6" Content="_Checks (optional)" Style="{StaticResource FieldLabel}"
                Target="{Binding ElementName=CheckList}" />
         <ListBox x:Name="CheckList" Height="92" MouseDoubleClick="OnEditCheck"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">

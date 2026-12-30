@@ -1,0 +1,50 @@
+<Window
+    x:Class="shell_out.WebRuleWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Check a web page for updates"
+    Width="560"
+    Closed="OnClosed"
+    FocusManager.FocusedElement="{Binding ElementName=PageBox}"
+    ResizeMode="NoResize"
+    ShowInTaskbar="False"
+    SizeToContent="Height"
+    WindowStartupLocation="CenterOwner">
+    <Window.Resources>
+        <ResourceDictionary Source="Styles.xaml" />
+    </Window.Resources>
+    <StackPanel Margin="24,16,24,24">
+        <StackPanel x:Name="Fields">
+            <Label Content="_Page address" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=PageBox}" />
+            <TextBox x:Name="PageBox" TextChanged="OnChanged" />
+            <TextBlock Style="{StaticResource Hint}" Text="The page that shows the app's latest version." />
+
+            <Label Margin="0,16,0,6" Content="Text just _before the version number" Style="{StaticResource FieldLabel}"
+                   Target="{Binding ElementName=BeforeBox}" />
+            <TextBox x:Name="BeforeBox" TextChanged="OnChanged" />
+            <TextBlock Style="{StaticResource Hint}" Text="For example, if the page says &quot;Version: 2.9.3&quot;, enter Version:" />
+
+            <Label Margin="0,16,0,6" Content="Part of the download _link" Style="{StaticResource FieldLabel}"
+                   Target="{Binding ElementName=LinkBox}" />
+            <TextBox x:Name="LinkBox" TextChanged="OnChanged" />
+            <TextBlock Style="{StaticResource Hint}"
+                       Text="For example: x64.msi. You can also enter a full address, with {version} where the number goes." />
+        </StackPanel>
+
+        <Button Margin="0,16,0,0" HorizontalAlignment="Left" Click="OnTest" x:Name="TestButton" Content="_Test"
+                Style="{StaticResource PressableButton}" />
+        <!-- Room for a long message, so the buttons don't move. -->
+        <TextBlock x:Name="ResultText" MinHeight="76" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"
+                   Foreground="{DynamicResource TextFillColorPrimaryBrush}" TextWrapping="Wrap"
+                   Text="Test the rule to make sure it finds the right version. You can save it once it works." />
+
+        <DockPanel Margin="0,12,0,0" LastChildFill="False">
+            <Button x:Name="RemoveButton" Click="OnRemove" Content="_Stop using this page"
+                    Style="{StaticResource PressableButton}" />
+            <Button x:Name="SaveButton" Click="OnSave" Content="_Save" DockPanel.Dock="Right" IsDefault="True"
+                    IsEnabled="False" Style="{StaticResource PrimaryButton}" />
+            <Button Margin="0,0,8,0" Content="Cancel" DockPanel.Dock="Right" IsCancel="True"
+                    Style="{StaticResource PressableButton}" />
+        </DockPanel>
+    </StackPanel>
+</Window>

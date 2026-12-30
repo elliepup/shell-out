@@ -51,7 +51,7 @@ public sealed class DownloadTests : IDisposable
     [Fact]
     public void ReadsOnlyInstallersWeCanDeploy()
     {
-        var release = WingetRelease.FromManifest("App", Manifest);
+        var release = AppRelease.FromManifest("App", Manifest);
         Assert.Equal("3.0.24", release.Version);
         Assert.Equal(["32-bit EXE", "64-bit MSI", "64-bit EXE"], release.Installers.Select(i => i.Description));
         Assert.Equal(["/quietly /extra", "/extra", "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"],
@@ -65,13 +65,13 @@ public sealed class DownloadTests : IDisposable
     [InlineData(@"C:\setup.exe", "64-bit EXE")]
     [InlineData(@"C:\app-x86.msi", "64-bit MSI")] // The same type matters more.
     public void PicksTheClosestInstaller(string current, string expected) =>
-        Assert.Equal(expected, WingetRelease.FromManifest("App", Manifest)
+        Assert.Equal(expected, AppRelease.FromManifest("App", Manifest)
             .FindClosest(new(1, "App", current, ""))?.Description);
 
     [Fact]
     public void UpdatesThePackage()
     {
-        var release = WingetRelease.FromManifest("App", Manifest);
+        var release = AppRelease.FromManifest("App", Manifest);
         Check Version(CheckPhase phase, string version) =>
             new() { Path = @"C:\a.exe", Phase = phase, Test = CheckTest.VersionAtLeast, Expected = version };
         var package = new Package(7, "App", @"C:\old.exe", "/mine")
@@ -83,8 +83,8 @@ public sealed class DownloadTests : IDisposable
                 Version(CheckPhase.Before, "3.0.23"), Version(CheckPhase.After, "2")]
         };
 
-        Assert.Equal("/mine", WingetRelease.GetOptions(package, release.Installers[0]));
-        Assert.Equal("/extra", WingetRelease.GetOptions(package, release.Installers[1])); // Was an EXE, now an MSI.
+        Assert.Equal("/mine", AppRelease.GetOptions(package, release.Installers[0]));
+        Assert.Equal("/extra", AppRelease.GetOptions(package, release.Installers[1])); // Was an EXE, now an MSI.
 
         var updated = release.ApplyTo(package, release.Installers[0], @"C:\new.exe", "/mine");
         Assert.Equal((7, "App", @"C:\new.exe", "/mine", "3.0.24"),
@@ -134,9 +134,27 @@ public sealed class DownloadTests : IDisposable
     public async Task StaysInsideItsFolder(string url)
     {
         _files[url] = Installer;
-        var installer = new WingetInstaller(url, Hash(Installer), "x64", true, "", [], null);
+        var installer = new AppInstaller(url, Hash(Installer), "x64", true, "", [], null);
         var path = await CreateDownloader().DownloadAsync(new("..", @"..\..", [installer]), installer, _folder.FullName);
         Assert.StartsWith(_folder.FullName + @"\", Path.GetFullPath(path));
+    }
+
+    [Fact]
+    public async Task DownloadsFromAWebPage()
+    {
+        _files["https://example.com/app"] = """Version 4.0 <a href="/get/app.exe">Download</a>"""u8.ToArray();
+        _files["https://example.com/get/app.exe"] = "MZ pretend"u8.ToArray();
+        var package = new Package(7, "App", @"C:\old.exe", "/S") { Web = new("https://example.com/app", "Version", "app.exe") };
+        var downloader = CreateDownloader();
+        var release = await downloader.GetLatestAsync(package);
+        var path = await downloader.DownloadAsync(release, release.Installers[0], _folder.FullName);
+        Assert.Equal(Path.Combine(_folder.FullName, "App (7)", "4.0", "app.exe"), path);
+
+        // A web page instead of an installer.
+        _files["https://example.com/get/app.exe"] = "<html>Sign in</html>"u8.ToArray();
+        await Assert.ThrowsAsync<CatalogException>(() =>
+            downloader.DownloadAsync(release, release.Installers[0], _folder.FullName));
+        Assert.Equal("MZ pretend"u8.ToArray(), File.ReadAllBytes(path)); // The good copy is still there.
     }
 
     [Fact]
@@ -151,14 +169,14 @@ public sealed class DownloadTests : IDisposable
         Assert.NotNull(InstallerSignature.GetSigner(dotnet));
     }
 
-    private WingetDownloader CreateDownloader()
+    private InstallerDownloader CreateDownloader()
     {
         var manifest = Encoding.UTF8.GetBytes(Manifest);
         var versions = Compress(Encoding.UTF8.GetBytes(
             $"sV: 1.0\nvD:\n- v: 3.0.24\n  rP: manifests/a/App/3.0.24/1234\n  s256H: {Hash(manifest)}\n"));
         _files[Base + "manifests/a/App/3.0.24/1234"] = manifest;
         _files[$"{Base}packages/App.Id/{Hash(versions)[..8].ToLowerInvariant()}/versionData.mszyml"] = versions;
-        foreach (var installer in WingetRelease.FromManifest("App.Id", Manifest).Installers)
+        foreach (var installer in AppRelease.FromManifest("App.Id", Manifest).Installers)
             _files[installer.Url] = Installer;
 
         var path = Path.Combine(_folder.FullName, "winget.db");
@@ -200,7 +218,7 @@ public sealed class DownloadTests : IDisposable
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel) =>
             Task.FromResult(files.TryGetValue(request.RequestUri!.AbsoluteUri, out var content)
-                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(content) }
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(content), RequestMessage = request }
                 : new HttpResponseMessage(HttpStatusCode.NotFound));
     }
 }

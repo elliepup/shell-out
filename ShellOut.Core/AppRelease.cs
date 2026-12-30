@@ -9,21 +9,22 @@ namespace ShellOut.Core;
 
 /// <summary>An installer we can deploy.</summary>
 /// <param name="Options">Its silent options, or blank if it doesn't need any.</param>
-/// <param name="Sha256">What the file's hash must be, in hexadecimal.</param>
-public sealed record WingetInstaller(string Url, string Sha256, string Architecture, bool IsMsi, string Options,
+/// <param name="Sha256">What the file's hash must be, in hexadecimal, or null if none was published.</param>
+/// <param name="Architecture">Blank if unknown.</param>
+public sealed record AppInstaller(string Url, string? Sha256, string Architecture, bool IsMsi, string Options,
     IReadOnlyList<int> SuccessCodes, string? Language)
 {
     public string Description =>
-        Architecture switch { "x64" => "64-bit", "x86" => "32-bit", "arm64" => "ARM 64-bit", _ => "Any" }
-        + (IsMsi ? " MSI" : " EXE")
+        Architecture switch { "x64" => "64-bit ", "x86" => "32-bit ", "arm64" => "ARM 64-bit ", _ => "" }
+        + (IsMsi ? "MSI" : "EXE")
         + (Language is null ? "" : $" ({Language})");
 }
 
 /// <summary>A version of an app, and the ways to install it for everyone on a PC.</summary>
-public sealed record WingetRelease(string Id, string Version, IReadOnlyList<WingetInstaller> Installers)
+public sealed record AppRelease(string Id, string Version, IReadOnlyList<AppInstaller> Installers)
 {
     /// <summary>The installer most like the package's current one: same type first, then 32 or 64-bit.</summary>
-    public WingetInstaller? FindClosest(Package package)
+    public AppInstaller? FindClosest(Package package)
     {
         var name = Path.GetFileName(package.InstallerPath).ToLowerInvariant();
         var architecture = Regex.IsMatch(name, "arm64|aarch64") ? "arm64"
@@ -39,7 +40,7 @@ public sealed record WingetRelease(string Id, string Version, IReadOnlyList<Wing
     }
 
     /// <summary>The options to use when switching a package to this installer.</summary>
-    public static string GetOptions(Package package, WingetInstaller installer) =>
+    public static string GetOptions(Package package, AppInstaller installer) =>
         // Keep the user's own options, unless they were for the other kind of installer.
         package.Arguments != "" && installer.IsMsi == InstallerType.IsMsi(package.InstallerPath)
             ? package.Arguments
@@ -53,7 +54,7 @@ public sealed record WingetRelease(string Id, string Version, IReadOnlyList<Wing
         && VersionNumber.Compare(check.Expected, package.Version) == 0;
 
     /// <summary>Switches a package to an installer from this release.</summary>
-    public Package ApplyTo(Package package, WingetInstaller installer, string path, string options) => package with
+    public Package ApplyTo(Package package, AppInstaller installer, string path, string options) => package with
     {
         InstallerPath = path,
         Version = Version,
@@ -62,10 +63,10 @@ public sealed record WingetRelease(string Id, string Version, IReadOnlyList<Wing
         Checks = [.. package.Checks.Select(c => FollowsVersion(c, package) ? c with { Expected = Version } : c)]
     };
 
-    internal static WingetRelease FromManifest(string id, string yaml)
+    internal static AppRelease FromManifest(string id, string yaml)
     {
         var manifest = Yaml.Deserialize<Manifest>(yaml);
-        var installers = new List<WingetInstaller>();
+        var installers = new List<AppInstaller>();
         foreach (var item in manifest.Installers)
         {
             // Settings on the manifest apply to every installer that doesn't have its own.
@@ -153,8 +154,11 @@ public sealed record WingetRelease(string Id, string Version, IReadOnlyList<Wing
     }
 }
 
-/// <summary>Gets installers from winget, checking each file against the hash published for it.</summary>
-public sealed class WingetDownloader(WingetCatalog catalog, HttpMessageHandler? handler = null)
+/// <summary>
+/// Gets installers from winget, checking each file against the hash published for it,
+/// or from an app's own web page.
+/// </summary>
+public sealed class InstallerDownloader(WingetCatalog catalog, HttpMessageHandler? handler = null)
 {
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(60);
     private readonly HttpClient _http = WingetCatalog.CreateClient(handler);
@@ -165,8 +169,23 @@ public sealed class WingetDownloader(WingetCatalog catalog, HttpMessageHandler? 
     /// </summary>
     public static string DefaultFolder => Path.Combine(Path.GetDirectoryName(Store.DefaultPath)!, "Packages");
 
+    public WebChecker Web { get; } = new(handler);
+
+    /// <summary>Uses whichever source the package is set up to check.</summary>
     /// <exception cref="CatalogException"/>
-    public async Task<WingetRelease> GetLatestAsync(string id, CancellationToken cancel = default)
+    public async Task<AppRelease> GetLatestAsync(Package package, CancellationToken cancel = default)
+    {
+        if (package.Web is null) return await GetLatestAsync(package.WingetId, cancel);
+        var result = await Web.CheckAsync(package.Web, cancel);
+        var path = new Uri(result.DownloadUrl).AbsolutePath;
+        // Some download addresses don't say what kind of file they are.
+        var isMsi = InstallerType.IsMsi(InstallerType.IsSupported(path) ? path : package.InstallerPath);
+        return new($"{package.Name} ({package.Id})", result.Version,
+            [new(result.DownloadUrl, null, "", isMsi, "", [], null)]);
+    }
+
+    /// <exception cref="CatalogException"/>
+    public async Task<AppRelease> GetLatestAsync(string id, CancellationToken cancel = default)
     {
         try
         {
@@ -175,9 +194,9 @@ public sealed class WingetDownloader(WingetCatalog catalog, HttpMessageHandler? 
             var hash = Convert.ToHexString(catalog.GetHash(package.Id));
             var versions = Decompress(await GetVerifiedAsync(
                 $"packages/{package.Id}/{hash[..8].ToLowerInvariant()}/versionData.mszyml", hash, cancel));
-            var (path, manifestHash) = WingetRelease.FindManifest(versions, package.LatestVersion);
+            var (path, manifestHash) = AppRelease.FindManifest(versions, package.LatestVersion);
             var manifest = Encoding.UTF8.GetString(await GetVerifiedAsync(path, manifestHash, cancel));
-            var release = WingetRelease.FromManifest(package.Id, manifest);
+            var release = AppRelease.FromManifest(package.Id, manifest);
             return release.Installers.Count > 0
                 ? release
                 : throw new InvalidDataException("It has no MSI or EXE that installs for all users.");
@@ -190,7 +209,7 @@ public sealed class WingetDownloader(WingetCatalog catalog, HttpMessageHandler? 
 
     /// <returns>The path of the verified installer.</returns>
     /// <exception cref="CatalogException">Nothing was saved.</exception>
-    public async Task<string> DownloadAsync(WingetRelease release, WingetInstaller installer, string folder,
+    public async Task<string> DownloadAsync(AppRelease release, AppInstaller installer, string folder,
         IProgress<double>? progress = null, CancellationToken cancel = default)
     {
         var target = Path.Combine(folder, MakeSafe(release.Id), MakeSafe(release.Version), GetFileName(release, installer));
@@ -221,7 +240,11 @@ public sealed class WingetDownloader(WingetCatalog catalog, HttpMessageHandler? 
                 }
             }
 
-            if (!Convert.ToHexString(hash.GetHashAndReset()).Equals(installer.Sha256, StringComparison.OrdinalIgnoreCase))
+            // Without a hash, at least make sure we weren't given, say, a sign-in page.
+            if (installer.Sha256 is null && !InstallerType.LooksLike(temporary, installer.IsMsi))
+                throw new InvalidDataException($"The link didn't lead to an {(installer.IsMsi ? "MSI" : "EXE")} file.");
+            if (installer.Sha256 is not null && !Convert.ToHexString(hash.GetHashAndReset())
+                    .Equals(installer.Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException(
                     "The file doesn't match the hash winget published, so it was deleted. The publisher may have " +
                     "released a newer version that winget doesn't have yet. Try again later.");
@@ -252,7 +275,7 @@ public sealed class WingetDownloader(WingetCatalog catalog, HttpMessageHandler? 
             : throw new InvalidDataException("Its details don't match the catalog. Check for updates, then try again.");
     }
 
-    private static string GetFileName(WingetRelease release, WingetInstaller installer)
+    private static string GetFileName(AppRelease release, AppInstaller installer)
     {
         var extension = installer.IsMsi ? ".msi" : ".exe";
         var name = MakeSafe(Uri.UnescapeDataString(new Uri(installer.Url).Segments[^1]));
