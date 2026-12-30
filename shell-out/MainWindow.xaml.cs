@@ -10,9 +10,13 @@ public partial class MainWindow : Window
     private readonly MainViewModel _model;
     private readonly CancellationTokenSource _closed = new();
 
-    public MainWindow(MainViewModel model)
+    private readonly Func<string, ServerClient> _createClient;
+    private readonly string _settingsPath;
+
+    public MainWindow(MainViewModel model, Func<string, ServerClient> createClient, string settingsPath)
     {
         InitializeComponent();
+        (_createClient, _settingsPath) = (createClient, settingsPath);
         DataContext = _model = model;
         _model.PropertyChanged += (_, e) =>
         {
@@ -26,6 +30,22 @@ public partial class MainWindow : Window
 
     /// <summary>Deployments keep going on the server.</summary>
     private void OnClosed(object? sender, EventArgs e) => _closed.Cancel();
+
+    private async void OnChooseServer(object sender, RoutedEventArgs e)
+    {
+        var dialog = new ServerWindow(_model.Server.Computer, _createClient) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        await _model.UseServerAsync(dialog.Client!);
+        try
+        {
+            new AppSettings(dialog.Client!.Computer).Save(_settingsPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, $"Connected, but the choice couldn't be saved for next time: {ex.Message}", Title,
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
 
     private async void OnCheckUpdates(object sender, RoutedEventArgs e) => await TryAsync(_model.CheckForUpdatesAsync);
 

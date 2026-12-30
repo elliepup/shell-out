@@ -10,7 +10,8 @@ using ShellOut.Core;
 namespace ShellOut.Server;
 
 /// <param name="AllowedAccounts">Security IDs of accounts that can connect without being administrators.</param>
-public sealed record ServerSettings(string[] AllowedAccounts)
+/// <param name="AllowRemote">Whether they can connect from other PCs.</param>
+public sealed record ServerSettings(string[] AllowedAccounts, bool AllowRemote = false)
 {
     public static ServerSettings Read(DataFolder data) => File.Exists(data.Settings)
         ? JsonSerializer.Deserialize<ServerSettings>(File.ReadAllText(data.Settings), ServerApi.Json)!
@@ -18,7 +19,8 @@ public sealed record ServerSettings(string[] AllowedAccounts)
 
     public void Save(DataFolder data) => File.WriteAllText(data.Settings, JsonSerializer.Serialize(this, ServerApi.Json));
 
-    public ServerSettings Allow(SecurityIdentifier account) => new([.. AllowedAccounts.Union([account.Value])]);
+    public ServerSettings Allow(SecurityIdentifier account) =>
+        this with { AllowedAccounts = [.. AllowedAccounts.Union([account.Value])] };
 }
 
 /// <summary>A setup step failed. The message is meant for the user.</summary>
@@ -94,6 +96,40 @@ public static class ServiceSetup
         }
         ServerSettings.Read(DataFolder.ForService).Allow(sid).Save(DataFolder.ForService);
         Console.WriteLine($"{account} can use the server once you restart the Shell Out Server service.");
+    }
+
+    public static void SetRemote(bool isAllowed)
+    {
+        RequireAdministrator();
+        if (!Exists()) throw new SetupException("Install the Shell Out server first.");
+        if (isAllowed && !RequiresSigning())
+            throw new SetupException("""
+                Windows file sharing on this PC doesn't require signing yet. Without it, someone on the network could
+                take over an administrator's connection. To require it, run this in PowerShell as an administrator,
+                then try again:
+
+                    Set-SmbServerConfiguration -RequireSecuritySignature $true
+
+                It applies to all file sharing on this PC. Every supported version of Windows can sign, but check
+                first if old devices, such as scanners, save files here.
+                """);
+        (ServerSettings.Read(DataFolder.ForService) with { AllowRemote = isAllowed }).Save(DataFolder.ForService);
+        Console.WriteLine($"Apps on other PCs {(isAllowed ? "can" : "can't")} connect once you restart the Shell Out Server service.");
+        if (isAllowed) Console.WriteLine($"In the app, choose Server and enter {Environment.MachineName}.");
+    }
+
+    /// <summary>Asks Windows, because the default differs between versions.</summary>
+    private static bool RequiresSigning()
+    {
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
+        {
+            RedirectStandardOutput = true,
+            ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", "(Get-SmbServerConfiguration).RequireSecuritySignature" }
+        };
+        using var process = Process.Start(start)!;
+        var output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        return output.Trim().Equals("True", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Windows works these out from the service's name, so it's the same on every PC.</summary>

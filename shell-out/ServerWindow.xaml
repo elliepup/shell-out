@@ -1,0 +1,28 @@
+<Window
+    x:Class="shell_out.ServerWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Choose a server"
+    Width="460"
+    Closed="OnClosed"
+    FocusManager.FocusedElement="{Binding ElementName=NameBox}"
+    ResizeMode="NoResize"
+    ShowInTaskbar="False"
+    SizeToContent="Height"
+    WindowStartupLocation="CenterOwner">
+    <Window.Resources>
+        <ResourceDictionary Source="Styles.xaml" />
+    </Window.Resources>
+    <StackPanel Margin="24,16,24,24">
+        <Label Content="Server _name" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=NameBox}" />
+        <TextBox x:Name="NameBox" />
+        <TextBlock Style="{StaticResource Hint}" Text="The PC running the Shell Out server. Leave it blank to use this PC." />
+        <!-- Room for a long message, so the buttons don't move. -->
+        <TextBlock x:Name="StatusText" MinHeight="76" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"
+                   Foreground="{DynamicResource TextFillColorPrimaryBrush}" TextWrapping="Wrap" />
+        <StackPanel Margin="0,12,0,0" HorizontalAlignment="Right" Orientation="Horizontal">
+            <Button Margin="0,0,8,0" Content="Cancel" IsCancel="True" Style="{StaticResource PressableButton}" />
+            <Button x:Name="ConnectButton" Click="OnConnect" Content="_Connect" IsDefault="True" Style="{StaticResource PrimaryButton}" />
+        </StackPanel>
+    </StackPanel>
+</Window>

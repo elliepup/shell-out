@@ -3,7 +3,7 @@
 Deploys MSI and EXE installers to Windows PCs, and keeps packages up to date using winget or an app's own web page.
 
 - **ShellOut.Server** does the work, as a Windows service. Deployments keep running when nobody is signed in.
-- **shell-out** is the app, which connects to the server on the same PC.
+- **shell-out** is the app, which connects to a server on the same PC or another one.
 
 ## Set up the server
 
@@ -22,4 +22,30 @@ an account with local admin rights on the PCs you deploy to, and restart the ser
 The account that ran `install` can use the app. To let someone else use it, run `ShellOut.Server.exe allow DOMAIN\name`
 and restart the service. **Anyone you allow can run software as SYSTEM on every PC the server can manage.**
 
-To try it without installing anything, run `ShellOut.Server.exe` by itself.
+## Use a server on another PC
+
+Both PCs need to be in the same domain. On your PC, make a copy of the server that doesn't need .NET installed:
+
+```
+dotnet publish ShellOut.Server -c Release -r win-x64 --self-contained -o publish
+```
+
+Copy the `publish` folder to the server. If you already use Shell Out on your own PC, run `ShellOut.Server.exe uninstall`
+there first, so scheduled deployments don't run twice. That keeps its data. Then, on the server, in a terminal opened
+with **Run as administrator**:
+
+```
+ShellOut.Server.exe install --from \\YOUR-PC\C$\ProgramData\ShellOut
+ShellOut.Server.exe allow "DOMAIN\Shell Out Admins"
+ShellOut.Server.exe remote on
+```
+
+Leave out `--from` to start fresh. Choose the service's account as above, then restart the service. In the app, choose
+**Server** at the top and enter the server's name.
+
+Connections use Windows file sharing (TCP 445) and Kerberos, and the server refuses NTLM. They're signed, so they can't
+be changed on the way, but only encrypted if file sharing on the server is set to encrypt.
+
+## Try it without installing
+
+Run `ShellOut.Server.exe` by itself. It works just for you, until you close it.

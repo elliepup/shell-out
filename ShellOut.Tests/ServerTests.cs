@@ -23,7 +23,7 @@ public sealed class ServerTests : IAsyncLifetime
 
     public ServerTests()
     {
-        _client = new(_pipe);
+        _client = new("", _pipe);
         _data = new(Path.Combine(_folder.FullName, "server"));
     }
 
@@ -155,7 +155,7 @@ public sealed class ServerTests : IAsyncLifetime
             await finish.Task;
             return new(DeploymentStatus.Succeeded, "ok");
         };
-        using (var first = new ServerClient(_pipe)) await first.StartRunAsync(new(package.Id, ["PC-1"], false));
+        using (var first = new ServerClient("", _pipe)) await first.StartRunAsync(new(package.Id, ["PC-1"], false));
 
         // Another app, opened later, sees the same deployment.
         var run = (await _client.GetStateAsync(null)).Run!;
@@ -296,10 +296,114 @@ public sealed class ServerTests : IAsyncLifetime
             folder.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
                 .Select(r => r.IdentityReference.Value).Order(StringComparer.Ordinal));
 
-        var pipe = ServerHost.CreateSecurity([]).GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<System.IO.Pipes.PipeAccessRule>();
+        var pipe = ServerHost.CreateSecurity([], allowRemote: false).GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<System.IO.Pipes.PipeAccessRule>();
         Assert.Contains(pipe, r => r.IdentityReference.Value == "S-1-5-2" && r.AccessControlType == AccessControlType.Deny);
         Assert.Equal(new[] { WindowsIdentity.GetCurrent().User!.Value, "S-1-5-32-544" }.Order(),
             pipe.Where(r => r.AccessControlType == AccessControlType.Allow).Select(r => r.IdentityReference.Value).Order());
+    }
+
+    [Fact]
+    public async Task RecordsWhoChangedWhat()
+    {
+        var package = await AddPackageAsync();
+        await _client.SavePackageAsync(package); // Nothing changed, so nothing to record.
+        await _client.SavePackageAsync(package with
+        {
+            Arguments = "/evil", Checks = [new() { Path = @"C:\a.exe" }], Web = new("https://example.com", "Version", "x64")
+        });
+        var schedule = await _client.AddScheduleAsync(new(package.Id, ["PC-1"], false, DateTimeOffset.Now.AddDays(1), 0));
+        await _client.RemoveScheduleAsync(schedule.Id);
+        await _client.RemoveScheduleAsync(schedule.Id);
+        await _client.DeletePackageAsync(package.Id);
+        await Assert.ThrowsAsync<ServerException>(() => _client.SavePackageAsync(package));
+
+        var changes = await _client.GetChangesAsync();
+        Assert.All(changes, c => Assert.Equal((WindowsIdentity.GetCurrent().Name, "App"), (c.Account, c.Subject)));
+        Assert.Collection(changes.Select(c => c.Description).Reverse(),
+            c => Assert.StartsWith("Added", c),
+            c =>
+            {
+                Assert.Contains("Options: (blank) \u2192 /evil", c);
+                Assert.Contains(@"C:\a.exe exists", c);
+                Assert.Contains("example.com", c);
+                Assert.DoesNotContain("Installer:", c);
+            },
+            c => Assert.Contains("PC-1", c),
+            c => Assert.StartsWith("Removed the schedule", c),
+            c => Assert.Equal("Removed", c));
+    }
+
+    [Fact]
+    public void OrdinaryUsersCannotReadDeploymentFiles()
+    {
+        // The same kind of parent as the Windows folder: everyone can read what's inside.
+        var parent = Directory.CreateDirectory(Path.Combine(_folder.FullName, "windows"));
+        var open = parent.GetAccessControl();
+        open.AddAccessRule(new(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.ReadAndExecute,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        parent.SetAccessControl(open);
+
+        var folder = Deployer.CreateFolderSecurity().CreateDirectory(Path.Combine(parent.FullName, "job"));
+        Assert.Equal(["S-1-5-18", "S-1-5-32-544"], folder.GetAccessControl()
+            .GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
+            .Select(r => r.IdentityReference.Value).Order(StringComparer.Ordinal));
+        // We made it, so we can let ourselves back in to clean up.
+        var mine = new DirectorySecurity();
+        mine.AddAccessRule(new(WindowsIdentity.GetCurrent().User!, FileSystemRights.FullControl, AccessControlType.Allow));
+        folder.SetAccessControl(mine);
+    }
+
+    [Fact]
+    public void RemoteAccessKeepsTheSameAccounts()
+    {
+        var group = new SecurityIdentifier("S-1-5-21-1-2-3-1234");
+        var rules = ServerHost.CreateSecurity([group], allowRemote: true).GetAccessRules(true, true, typeof(SecurityIdentifier))
+            .Cast<System.IO.Pipes.PipeAccessRule>().ToArray();
+        Assert.All(rules, r => Assert.Equal(AccessControlType.Allow, r.AccessControlType));
+        Assert.Equal(new[] { group.Value, WindowsIdentity.GetCurrent().User!.Value, "S-1-5-32-544" }.Order(),
+            rules.Select(r => r.IdentityReference.Value).Order());
+    }
+
+    [Theory]
+    [InlineData(false, "S-1-5-2")] // Kerberos from another PC.
+    [InlineData(false, "S-1-5-4", "S-1-5-64-10")] // Signed in at this PC while the domain was unavailable.
+    [InlineData(true, "S-1-5-2", "S-1-5-64-10")]
+    public void RefusesNtlmFromOtherPcs(bool isWeak, params string[] groups) =>
+        Assert.Equal(isWeak, PipeClient.IsWeakSignIn(groups));
+
+    [Fact]
+    public async Task ConnectsByNameOverWindowsNetworking()
+    {
+        await StopAsync();
+        _server = ServerHost.Build(_data, _pipe, [], _deploy, _web, allowRemote: true);
+        await _server.StartAsync();
+        using var client = new ServerClient(Environment.MachineName, _pipe);
+        Assert.Equal(WindowsIdentity.GetCurrent().Name, (await client.GetStateAsync(null)).Account);
+
+        using var wrong = new ServerClient("no-such-pc.invalid", _pipe);
+        Assert.Contains("Couldn't reach", (await Assert.ThrowsAsync<ServerException>(() => wrong.GetStateAsync(null))).Message);
+    }
+
+    [Fact]
+    public void KeepsSettingsFromBeforeRemoteAccess()
+    {
+        Directory.CreateDirectory(_data.Root);
+        File.WriteAllText(_data.Settings, """{"allowedAccounts":["S-1-5-32-544"]}""");
+        var settings = ServerSettings.Read(_data);
+        Assert.False(settings.AllowRemote);
+        (settings with { AllowRemote = true }).Allow(new("S-1-5-18")).Save(_data);
+        settings = ServerSettings.Read(_data);
+        Assert.True(settings.AllowRemote);
+        Assert.Equal(["S-1-5-32-544", "S-1-5-18"], settings.AllowedAccounts);
+    }
+
+    [Fact]
+    public void FindsInstallersFromAnotherPc()
+    {
+        // On the new server, C:\ in the old database means the old PC's drive.
+        Assert.Equal([@"\\PC\D$\apps\a.msi"], new DataFolder(@"\\PC\C$\ProgramData\ShellOut").GetLocations(@"D:\apps\a.msi"));
+        Assert.Equal([@"E:\Backup\Packages\1\a.msi", @"C:\ProgramData\ShellOut\Packages\1\a.msi"],
+            new DataFolder(@"E:\Backup").GetLocations(@"C:\ProgramData\ShellOut\Packages\1\a.msi"));
     }
 
     private sealed class FakeWeb : HttpMessageHandler

@@ -6,8 +6,9 @@ using System.Text.Json;
 
 namespace ShellOut.Core;
 
-/// <summary>Talks to the Shell Out server on this PC. Every method throws <see cref="ServerException"/> on failure.</summary>
-public sealed class ServerClient(string pipeName = ServerApi.PipeName) : IDisposable
+/// <summary>Talks to a Shell Out server. Every method throws <see cref="ServerException"/> on failure.</summary>
+/// <param name="computer">The PC the server is on, or blank for this one.</param>
+public sealed class ServerClient(string computer = "", string pipeName = ServerApi.PipeName) : IDisposable
 {
     private static readonly TimeSpan UsualTimeout = TimeSpan.FromMinutes(3);
 
@@ -16,8 +17,11 @@ public sealed class ServerClient(string pipeName = ServerApi.PipeName) : IDispos
         UseProxy = false,
         ConnectCallback = async (_, cancel) =>
         {
+            // Windows can take a long time to give up on a PC that's off.
+            if (computer != "" && !await Deployer.IsReachableAsync(computer, cancel)) throw new ServerException(
+                $"Couldn't reach {computer}. It may be off, the name may be wrong, or its firewall may block file sharing (TCP 445).");
             // Identification lets the server see who we are, but not act as us.
-            var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous,
+            var pipe = new NamedPipeClientStream(computer == "" ? "." : computer, pipeName, PipeDirection.InOut, PipeOptions.Asynchronous,
                 TokenImpersonationLevel.Identification);
             try
             {
@@ -35,6 +39,10 @@ public sealed class ServerClient(string pipeName = ServerApi.PipeName) : IDispos
         BaseAddress = new("http://localhost/api/"),
         Timeout = Timeout.InfiniteTimeSpan // Uploads can be slow, so each request sets its own.
     };
+
+    public string Computer => computer;
+
+    private string Place => computer == "" ? "this PC" : computer;
 
     /// <param name="runId">The deployment to include, or null for the latest.</param>
     public async Task<ServerState> GetStateAsync(long? runId, CancellationToken cancel = default)
@@ -55,6 +63,9 @@ public sealed class ServerClient(string pipeName = ServerApi.PipeName) : IDispos
 
     public Task<HistoryEntry[]> GetHistoryAsync(CancellationToken cancel = default) =>
         SendAsync<HistoryEntry[]>(HttpMethod.Get, "history", null, cancel);
+
+    public Task<Change[]> GetChangesAsync(CancellationToken cancel = default) =>
+        SendAsync<Change[]>(HttpMethod.Get, "changes", null, cancel);
 
     public Task<string> GetLogAsync(string path) =>
         SendAsync<string>(HttpMethod.Get, $"logs?path={Uri.EscapeDataString(path)}", null, default);
@@ -148,7 +159,7 @@ public sealed class ServerClient(string pipeName = ServerApi.PipeName) : IDispos
     }
 
     /// <summary>Turns every failure except the caller's own cancellation into a message for the user.</summary>
-    private static async Task<T> GuardAsync<T>(Func<Task<T>> action, CancellationToken cancel)
+    private async Task<T> GuardAsync<T>(Func<Task<T>> action, CancellationToken cancel)
     {
         try
         {
@@ -159,9 +170,11 @@ public sealed class ServerClient(string pipeName = ServerApi.PipeName) : IDispos
         {
             throw new ServerException(ex switch
             {
-                HttpRequestException { InnerException: TimeoutException } => "The Shell Out server isn't running on this PC.",
+                HttpRequestException { InnerException: ServerException inner } => inner.Message,
+                HttpRequestException { InnerException: TimeoutException } => $"The Shell Out server isn't running on {Place}.",
                 HttpRequestException { InnerException: UnauthorizedAccessException } =>
-                    $@"{Environment.UserDomainName}\{Environment.UserName} isn't allowed to use the Shell Out server on this PC.",
+                    $@"{Environment.UserDomainName}\{Environment.UserName} isn't allowed to use the Shell Out server on {Place}."
+                    + (computer == "" ? "" : " Its administrator can check the allowed accounts and that remote connections are on."),
                 OperationCanceledException => "The Shell Out server took too long to respond.",
                 HttpRequestException => $"Lost the connection to the Shell Out server: {ex.Message}",
                 _ => ex.Message

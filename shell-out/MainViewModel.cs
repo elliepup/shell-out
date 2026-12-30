@@ -109,6 +109,15 @@ public sealed class HistoryRow(HistoryEntry entry)
     };
 }
 
+/// <summary>A record of who changed what, worded for display.</summary>
+public sealed class ChangeRow(Change change)
+{
+    public string At { get; } = change.At.LocalDateTime.ToString("g");
+    public string Account { get; } = change.Account;
+    public string Subject { get; } = change.Subject;
+    public string Description { get; } = change.Description;
+}
+
 /// <summary>A scheduled deployment, worded for display.</summary>
 public sealed class ScheduleRow(Schedule schedule)
 {
@@ -155,6 +164,7 @@ public sealed class MainViewModel(ServerClient server) : Observable
     public ObservableCollection<TargetRow> Targets { get; } = [];
     public ObservableCollection<HistoryRow> History { get; } = [];
     public ObservableCollection<ScheduleRow> Schedules { get; } = [];
+    public ObservableCollection<ChangeRow> Changes { get; } = [];
 
     /// <summary>Shows on every tab how many there are.</summary>
     public string SchedulesLabel => Schedules.Count == 0 ? "Scheduled" : $"Scheduled ({Schedules.Count})";
@@ -214,6 +224,41 @@ public sealed class MainViewModel(ServerClient server) : Observable
         var count => $"_Deploy to {count} PCs"
     };
 
+    public string ServerLabel => server.Computer == "" ? "Server: this PC" : $"Server: {server.Computer}";
+
+    /// <summary>What to do if there's no connection.</summary>
+    public string ConnectionHint => "This window connects by itself once the server is ready." + (server.Computer == ""
+        ? " To set the server up, run ShellOut.Server.exe install as an administrator. If it's on another PC, choose Server at the top."
+        : " To use a different server, choose Server at the top.");
+
+    /// <summary>Switches to another server and forgets everything about the old one.</summary>
+    public async Task UseServerAsync(ServerClient client)
+    {
+        await _refreshing.WaitAsync();
+        try
+        {
+            server.Dispose();
+            server = client;
+            _runId = null;
+            _packagesRevision = _historyRevision = _schedulesRevision = 0;
+            Packages.Clear();
+            Targets.Clear();
+            History.Clear();
+            Schedules.Clear();
+            Changes.Clear();
+            Summary = "";
+            IsRunning = false;
+            Notify(nameof(ServerLabel));
+            Notify(nameof(ConnectionHint));
+            Notify(nameof(SchedulesLabel));
+        }
+        finally
+        {
+            _refreshing.Release();
+        }
+        await RefreshAsync();
+    }
+
     /// <summary>Keeps the window up to date until cancelled.</summary>
     public async Task WatchAsync(CancellationToken cancel)
     {
@@ -230,6 +275,12 @@ public sealed class MainViewModel(ServerClient server) : Observable
         try
         {
             var state = await server.GetStateAsync(_runId);
+            if (state.PackagesRevision != _packagesRevision || state.SchedulesRevision != _schedulesRevision)
+            {
+                var changes = await server.GetChangesAsync();
+                Changes.Clear();
+                foreach (var change in changes) Changes.Add(new(change));
+            }
             if (state.PackagesRevision != _packagesRevision)
             {
                 ShowPackages(await server.GetPackagesAsync(), SelectedPackage?.Id);

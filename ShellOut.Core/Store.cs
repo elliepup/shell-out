@@ -41,6 +41,10 @@ public sealed record Schedule(long Id, long PackageId, string PackageName, strin
     DateTimeOffset StartAt, int RetryMinutes, string CreatedBy, DateTimeOffset NextAt,
     ScheduleState State = ScheduleState.Waiting, string Note = "");
 
+/// <summary>Something a person changed, kept so it's clear who did what.</summary>
+/// <param name="Subject">The package's name.</param>
+public sealed record Change(DateTimeOffset At, string Account, string Subject, string Description);
+
 /// <summary>Saves packages, schedules, and deployment history in a SQLite file. Safe to use from several threads.</summary>
 public sealed class Store
 {
@@ -87,6 +91,12 @@ public sealed class Store
                 next_at TEXT NOT NULL,
                 state TEXT NOT NULL,
                 note TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS changes (
+                id INTEGER PRIMARY KEY,
+                at TEXT NOT NULL,
+                account TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                description TEXT NOT NULL);
             """);
         // Columns added since the first version.
         AddColumn("packages", "checks", "[]");
@@ -232,6 +242,15 @@ public sealed class Store
         ("$state", schedule.State.ToString()), ("$note", schedule.Note), ("$id", schedule.Id)).Count > 0;
 
     public void DeleteSchedule(long id) => Execute("DELETE FROM schedules WHERE id = $id", ("$id", id));
+
+    public void AddChange(string account, string subject, string description) => Execute(
+        "INSERT INTO changes (at, account, subject, description) VALUES ($at, $account, $subject, $description)",
+        ("$at", Now()), ("$account", account), ("$subject", subject), ("$description", description));
+
+    /// <summary>Newest first.</summary>
+    public List<Change> GetChanges(int limit = 500) => Query(
+        "SELECT at, account, subject, description FROM changes ORDER BY id DESC LIMIT $limit",
+        r => new Change(r.GetDateTimeOffset(0), r.GetString(1), r.GetString(2), r.GetString(3)), ("$limit", limit));
 
     internal List<string> GetLogPaths() =>
         Query("SELECT DISTINCT log_path FROM deployments WHERE log_path IS NOT NULL", r => r.GetString(0));
