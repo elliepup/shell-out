@@ -12,6 +12,7 @@ public sealed class SequenceTests
     private readonly Dictionary<string, Func<CancellationToken, Task<ScriptResult>>> _scripts = [];
     private DeployResult _install = new(DeploymentStatus.Succeeded, "Installed App.");
     private string _log = "";
+    private TimeSpan _timeLimit = TimeSpan.FromMinutes(5);
 
     private static SequenceStep Script(string text, bool always = false) =>
         new() { Kind = StepKind.Script, Name = text, Script = text, AlwaysRun = always };
@@ -28,10 +29,16 @@ public sealed class SequenceTests
             },
             (request, _, token) =>
             {
+                if (request.Script.Contains("ShellOut-Restart-"))
+                {
+                    var kind = request.Script.Contains("restarts-in") ? "restart" : request.Script.Contains("has-restarted") ? "check" : "call off";
+                    _ran.Add(kind);
+                    return _restart(kind);
+                }
                 _ran.Add(request.Script);
                 return _scripts.TryGetValue(request.Script, out var script) ? script(token) : Task.FromResult(new ScriptResult(0));
             },
-            TimeSpan.FromMinutes(5), new Ignore());
+            _timeLimit, new Ignore(), new(TimeSpan.Zero, TimeSpan.FromMilliseconds(20)));
         var result = await run.RunAsync(_ => { }, cancel);
         _log = run.Log;
         return result;
@@ -108,6 +115,103 @@ public sealed class SequenceTests
         Assert.StartsWith("Cancelled before step 1 of 2", result.Message);
     }
 
+    private Func<string, Task<ScriptResult>> _restart = kind =>
+        Task.FromResult(new ScriptResult(0, Output: kind == "restart" ? "restarts-in=0" : "has-restarted"));
+
+    private static readonly SequenceStep Restart = new() { Kind = StepKind.Restart };
+
+    [Fact]
+    public async Task ContinuesOnceThePcIsBack()
+    {
+        _install = new(DeploymentStatus.RebootRequired, "Installed App.", 3010);
+        var checks = 0;
+        _restart = kind => kind == "restart" ? Task.FromResult(new ScriptResult(0, Output: "restarts-in=0")) : ++checks switch
+        {
+            1 => Task.FromResult(new ScriptResult(0, Output: "not-yet")),
+            2 => throw new DeployException("PC-1 didn't respond.") { IsOffline = true },
+            _ => Task.FromResult(new ScriptResult(0, Output: "has-restarted"))
+        };
+        var result = await RunAsync([Install, Restart, Script("next")]);
+        Assert.Equal(["install", "restart", "check", "check", "check", "next"], _ran);
+        // It no longer needs one.
+        Assert.Equal((DeploymentStatus.Succeeded, "All 3 steps finished."), (result.Status, result.Message));
+    }
+
+    [Fact]
+    public async Task CanRestartOnlyIfNeeded()
+    {
+        var ifNeeded = Restart with { OnlyIfNeeded = true };
+        _install = new(DeploymentStatus.AlreadyInstalled, "Already installed.");
+        Assert.Equal(DeploymentStatus.Succeeded, (await RunAsync([Install, ifNeeded, Script("next")])).Status);
+        Assert.Equal(["install", "next"], _ran);
+
+        _ran.Clear();
+        _install = new(DeploymentStatus.RebootRequired, "Installed App.", 3010);
+        await RunAsync([Install, ifNeeded, ifNeeded, Script("next")]);
+        Assert.Equal(["install", "restart", "check", "next"], _ran);
+    }
+
+    [Theory]
+    [InlineData("not-yet", "PC-1 didn't restart within 0 minutes. Someone may have cancelled it.")]
+    [InlineData("", "PC-1 didn't come back within 0 minutes of restarting. No answer.")]
+    public async Task FailsIfThePcDoesNotComeBack(string answer, string expected)
+    {
+        _timeLimit = TimeSpan.FromMilliseconds(100);
+        _restart = kind => kind == "restart" ? Task.FromResult(new ScriptResult(0, Output: "restarts-in=0"))
+            : answer == "" ? throw new DeployException("No answer.") { IsOffline = true } : Task.FromResult(new ScriptResult(0, Output: answer));
+        var result = await RunAsync([Restart, Script("next")]);
+        Assert.Equal(DeploymentStatus.Failed, result.Status);
+        Assert.False(result.IsOffline);
+        Assert.EndsWith(expected, result.Message);
+        Assert.DoesNotContain("next", _ran);
+    }
+
+    [Fact]
+    public async Task SaysWhyItCannotRestart()
+    {
+        _restart = _ => Task.FromResult(new ScriptResult(0, Output: "this-is-the-server"));
+        Assert.EndsWith("a sequence can't restart it.", (await RunAsync([Restart])).Message);
+        _restart = _ => Task.FromResult(new ScriptResult(5, Output: "Access is denied.(5)"));
+        Assert.EndsWith("Windows didn't accept the restart. Access is denied.(5)", (await RunAsync([Restart])).Message);
+        _restart = _ => throw new DeployException("PC-1 didn't respond.") { IsOffline = true };
+        Assert.True((await RunAsync([Restart])).IsOffline);
+    }
+
+    [Fact]
+    public async Task CancellingDuringTheWarningCallsOffTheRestart()
+    {
+        using var cancel = new CancellationTokenSource();
+        _restart = kind =>
+        {
+            if (kind == "restart") cancel.CancelAfter(50);
+            return Task.FromResult(new ScriptResult(0, Output: "restarts-in=300"));
+        };
+        var result = await RunAsync([Restart, Script("next")], cancel.Token);
+        Assert.Equal(["restart", "call off"], _ran);
+        Assert.Equal(DeploymentStatus.Cancelled, result.Status);
+        Assert.EndsWith("Cancelled before the restart.", result.Message);
+    }
+
+    [Fact]
+    public async Task CancellingStopsEvenRestartsThatAlwaysRun()
+    {
+        var always = Restart with { AlwaysRun = true };
+        _install = new(DeploymentStatus.Failed, "Error 1603.", 1603);
+        await RunAsync([Script("stop"), Install, always]);
+        Assert.Equal(["stop", "install", "restart", "check"], _ran);
+
+        _ran.Clear();
+        using var cancel = new CancellationTokenSource();
+        _scripts["stop"] = _ =>
+        {
+            cancel.Cancel();
+            throw new OperationCanceledException();
+        };
+        var result = await RunAsync([Script("first"), Script("stop"), always, Script("start", always: true)], cancel.Token);
+        Assert.Equal(["first", "stop", "start"], _ran);
+        Assert.Equal(DeploymentStatus.Cancelled, result.Status);
+    }
+
     [Theory]
     [InlineData(DeploymentStatus.AlreadyInstalled, DeploymentStatus.Succeeded)]
     [InlineData(DeploymentStatus.Skipped, DeploymentStatus.Succeeded)]
@@ -181,6 +285,44 @@ public sealed class ScriptRunnerTests : IDisposable
         if (error is null) Assert.Null(output.ScriptError);
         else Assert.StartsWith(error, output.ScriptError);
         Assert.DoesNotContain("two", log);
+    }
+
+    /// <summary>With the parts that would really restart this PC replaced.</summary>
+    [Fact]
+    public async Task RestartScriptsWork()
+    {
+        var key = $"SOFTWARE\\ShellOut-Test-{Guid.NewGuid():N}";
+        try
+        {
+            var (output, log) = await RunAsync(MakeSafe(PcRestart.GetStartScript(key, 5, Environment.MachineName)));
+            Assert.Equal((0, "this-is-the-server"), (output.ExitCode, log.Trim()));
+            (_, log) = await RunAsync(MakeSafe(PcRestart.GetCheckScript(key)));
+            Assert.Equal("has-restarted", log.Trim());
+
+            (output, log) = await RunAsync(MakeSafe(PcRestart.GetStartScript(key, 5, "OTHER-PC")));
+            Assert.Equal((0, null), (output.ExitCode, output.ScriptError));
+            Assert.Matches(@"/r /t (15|300) /d p:4:1 /c This PC needs[^|]*restarts-in=\1", string.Join(" ", log.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
+            (_, log) = await RunAsync(MakeSafe(PcRestart.GetCheckScript(key)));
+            Assert.Equal("not-yet", log.Trim());
+            using (var made = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key, writable: true)!)
+                // Windows only refuses this for keys that a restart removes.
+                Assert.Throws<IOException>(() => made.CreateSubKey("permanent"));
+
+            (output, log) = await RunAsync(MakeSafe(PcRestart.GetCallOffScript(key)));
+            Assert.Equal((0, "/a"), (output.ExitCode, log.Trim()));
+            Assert.Null(Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key));
+        }
+        finally
+        {
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(key, throwOnMissingSubKey: false);
+        }
+
+        static string MakeSafe(string script)
+        {
+            script = script.Replace("shutdown.exe", "Write-Shutdown").Replace("::LocalMachine", "::CurrentUser").Replace("HKLM:", "HKCU:");
+            Assert.DoesNotContain("shutdown.exe", script);
+            return "function Write-Shutdown { Write-Output \"$args\"; $global:LASTEXITCODE = 0 }\n" + script;
+        }
     }
 
     [Fact]

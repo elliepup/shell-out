@@ -2,12 +2,13 @@ namespace ShellOut.Core;
 
 // Saved in the database by name, so don't rename these.
 public enum ItemKind { Package, Sequence }
-public enum StepKind { Script, Package, Wait }
+public enum StepKind { Script, Package, Wait, Restart }
 
 /// <summary>One thing a sequence does.</summary>
 public sealed record SequenceStep
 {
     public const int MaxWaitSeconds = 3600;
+    public const int MaxWarnMinutes = 60;
 
     /// <summary>Stays the same when the step is edited or moved, so changes can be described.</summary>
     public string Id { get; init; } = Guid.NewGuid().ToString("N");
@@ -18,6 +19,10 @@ public sealed record SequenceStep
     public string Script { get; init; } = "";
     public long PackageId { get; init; }
     public int WaitSeconds { get; init; } = 60;
+    /// <summary>How long people who are signed in get to save their work before a restart.</summary>
+    public int WarnMinutes { get; init; } = 5;
+    /// <summary>Only restart if an earlier step said that the PC needs it.</summary>
+    public bool OnlyIfNeeded { get; init; }
     /// <summary>Run this even if an earlier step failed, for example to start a service again.</summary>
     public bool AlwaysRun { get; init; }
 
@@ -26,6 +31,7 @@ public sealed record SequenceStep
     {
         StepKind.Script => "Run a script",
         StepKind.Package => $"Install {packageName ?? "a package"}",
+        StepKind.Restart => OnlyIfNeeded ? "Restart the PC if needed" : "Restart the PC",
         _ => $"Wait {DescribeWait(WaitSeconds)}"
     };
 
@@ -43,6 +49,7 @@ public sealed record SequenceStep
         StepKind.Script when string.IsNullOrWhiteSpace(Script) => "Enter a script.",
         StepKind.Package when PackageId == 0 => "Choose a package.",
         StepKind.Wait when WaitSeconds is < 1 or > MaxWaitSeconds => "Wait from 1 to 3600 seconds.",
+        StepKind.Restart when WarnMinutes is < 0 or > MaxWarnMinutes => "Warn people from 0 to 60 minutes before.",
         _ => null
     };
 }

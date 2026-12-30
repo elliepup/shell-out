@@ -58,6 +58,7 @@
                                         <MenuItem Click="OnAddStep" Header="Run _PowerShell" Tag="{x:Static local:StepRow.Script}" />
                                         <MenuItem Click="OnAddStep" Header="Install a pac_kage" Tag="{x:Static local:StepRow.Package}" />
                                         <MenuItem Click="OnAddStep" Header="_Wait" Tag="{x:Static local:StepRow.Wait}" />
+                                        <MenuItem Click="OnAddStep" Header="_Restart the PC" Tag="{x:Static local:StepRow.Restart}" />
                                     </ContextMenu>
                                 </Button.ContextMenu>
                             </Button>
@@ -150,6 +151,19 @@
                                 <TextBox x:Name="WaitBox" Width="120" HorizontalAlignment="Left" MaxLength="4"
                                          Text="{Binding WaitText, UpdateSourceTrigger=PropertyChanged}" />
                                 <TextBlock Style="{StaticResource Hint}" Text="Up to 3600, which is an hour." />
+                            </StackPanel>
+
+                            <StackPanel Visibility="{Binding IsRestart, Converter={StaticResource VisibleIfTrue}, FallbackValue=Collapsed}">
+                                <Label Content="_Minutes to warn people who are signed in" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=WarnBox}" />
+                                <TextBox x:Name="WarnBox" Width="120" HorizontalAlignment="Left" MaxLength="2"
+                                         Text="{Binding WarnText, UpdateSourceTrigger=PropertyChanged}" />
+                                <TextBlock Style="{StaticResource Hint}"
+                                           Text="Up to 60. They're asked to save their work, then their apps are closed. If nobody is signed in, it restarts right away." />
+                                <CheckBox Margin="0,16,0,0" Content="_Only if an earlier step needs it" IsChecked="{Binding OnlyIfNeeded}" />
+                                <TextBlock Margin="28,2,0,0" Style="{StaticResource Hint}"
+                                           Text="Restarts only if an installer or script before this said the PC needs it, so PCs that already have everything keep running." />
+                                <TextBlock Margin="0,16,0,0" Style="{StaticResource Hint}"
+                                           Text="The next step starts once the PC is back." />
                             </StackPanel>
                         </Grid>
                     </DockPanel>

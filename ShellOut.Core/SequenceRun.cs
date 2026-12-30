@@ -6,7 +6,7 @@ namespace ShellOut.Core;
 /// <param name="deploy">Installs a package, turning any problem into a result.</param>
 internal sealed class SequenceRun(Sequence sequence, IReadOnlyDictionary<long, Package> packages, string computer,
     Func<Package, IProgress<DeployProgress>, CancellationToken, Task<DeployResult>> deploy, ScriptFunction runScript,
-    TimeSpan scriptTimeLimit, IProgress<DeployProgress> progress)
+    TimeSpan scriptTimeLimit, IProgress<DeployProgress> progress, RestartPace? pace = null)
 {
     private readonly StringBuilder _log = new();
 
@@ -31,10 +31,18 @@ internal sealed class SequenceRun(Sequence sequence, IReadOnlyDictionary<long, P
                 failure = new(DeploymentStatus.Cancelled, $"Cancelled before step {i + 1} of {sequence.Steps.Count}, {title}.");
 
             _log.AppendLine().AppendLine($"=== {place}");
+            // Cancelling has to stop restarts, which don't put anything back.
+            var ignoresCancelling = step.AlwaysRun && step.Kind != StepKind.Restart;
             // If nothing ran, there's nothing to put back.
-            if (failure is not null && !(step.AlwaysRun && hasRun))
+            if (failure is not null && !(step.AlwaysRun && hasRun && (ignoresCancelling || !cancel.IsCancellationRequested)))
             {
                 _log.AppendLine("Skipped.");
+                continue;
+            }
+
+            if (step is { Kind: StepKind.Restart, OnlyIfNeeded: true } && !needsRestart)
+            {
+                _log.AppendLine("Skipped, because no earlier step needs a restart.");
                 continue;
             }
 
@@ -42,7 +50,7 @@ internal sealed class SequenceRun(Sequence sequence, IReadOnlyDictionary<long, P
             _log.AppendLine($"Started {DateTime.Now:T}");
             // Cancelling shouldn't interrupt a step that puts things back.
             var result = await RunStepAsync(step, new Relay(progress, $"{i + 1} of {sequence.Steps.Count} \u00b7 {title}"),
-                step.AlwaysRun ? CancellationToken.None : cancel);
+                ignoresCancelling ? CancellationToken.None : cancel);
             _log.AppendLine($"Finished {DateTime.Now:T}. {result.Message}");
             if (result.LogPath is not null) _log.AppendLine($"Installer log: {result.LogPath}");
             hasRun |= !result.IsOffline && step.Kind != StepKind.Wait;
@@ -58,7 +66,6 @@ internal sealed class SequenceRun(Sequence sequence, IReadOnlyDictionary<long, P
                     break;
                 case DeploymentStatus.RebootRequired:
                     needsRestart = true;
-                    if (failure is not null) notes.Add("The PC also needs a restart.");
                     break;
                 case DeploymentStatus.Unconfirmed:
                     isUnconfirmed = true;
@@ -68,10 +75,12 @@ internal sealed class SequenceRun(Sequence sequence, IReadOnlyDictionary<long, P
                     notes.Add($"Step {i + 1}, {title}: {result.Message}");
                     break;
             }
+            if (step.Kind == StepKind.Restart && result.Status == DeploymentStatus.Succeeded) needsRestart = false;
             if (failure is not null && step.AlwaysRun && result.Status is DeploymentStatus.Succeeded)
                 notes.Add($"Step {i + 1}, {title}, still ran.");
         }
 
+        if (failure is not null && needsRestart) notes.Add("The PC also needs a restart.");
         var final = failure ?? new DeployResult(
             needsRestart ? DeploymentStatus.RebootRequired : isUnconfirmed ? DeploymentStatus.Unconfirmed : DeploymentStatus.Succeeded,
             (sequence.Steps.Count == 1 ? "The step finished." : $"All {sequence.Steps.Count} steps finished.")
@@ -100,26 +109,35 @@ internal sealed class SequenceRun(Sequence sequence, IReadOnlyDictionary<long, P
                 {
                     return new(DeploymentStatus.Cancelled, "Cancelled.");
                 }
+            case StepKind.Restart:
+                return await TryAsync(() => new PcRestart(computer, runScript, scriptTimeLimit, pace ?? RestartPace.Usual)
+                    .RunAsync(step.WarnMinutes, stepProgress, cancel));
             default:
-                return await RunScriptStepAsync(step, stepProgress, cancel);
+                return await TryAsync(() => RunScriptStepAsync(step, stepProgress, cancel));
         }
     }
 
     private async Task<DeployResult> RunScriptStepAsync(SequenceStep step, IProgress<DeployProgress> stepProgress, CancellationToken cancel)
     {
+        var result = await runScript(new(computer, step.Script, scriptTimeLimit), stepProgress, cancel);
+        if (result.Output != "") _log.AppendLine(result.Output);
+        return result switch
+        {
+            { TimedOut: true } => new(DeploymentStatus.Failed,
+                $"The script was stopped, because it took longer than {scriptTimeLimit.TotalMinutes:0} minutes."),
+            { ExitCode: 0 } => new(DeploymentStatus.Succeeded, "Done."),
+            { ExitCode: 3010 or 1641 } => new(DeploymentStatus.RebootRequired, "Done. The PC needs a restart.", result.ExitCode),
+            { Error: { Length: > 0 } error } => new(DeploymentStatus.Failed, error, result.ExitCode),
+            _ => new(DeploymentStatus.Failed, $"The script ended with exit code {result.ExitCode}.", result.ExitCode)
+        };
+    }
+
+    /// <summary>Turns any problem into a result.</summary>
+    private static async Task<DeployResult> TryAsync(Func<Task<DeployResult>> run)
+    {
         try
         {
-            var result = await runScript(new(computer, step.Script, scriptTimeLimit), stepProgress, cancel);
-            if (result.Output != "") _log.AppendLine(result.Output);
-            return result switch
-            {
-                { TimedOut: true } => new(DeploymentStatus.Failed,
-                    $"The script was stopped, because it took longer than {scriptTimeLimit.TotalMinutes:0} minutes."),
-                { ExitCode: 0 } => new(DeploymentStatus.Succeeded, "Done."),
-                { ExitCode: 3010 or 1641 } => new(DeploymentStatus.RebootRequired, "Done. The PC needs a restart.", result.ExitCode),
-                { Error: { Length: > 0 } error } => new(DeploymentStatus.Failed, error, result.ExitCode),
-                _ => new(DeploymentStatus.Failed, $"The script ended with exit code {result.ExitCode}.", result.ExitCode)
-            };
+            return await run();
         }
         catch (OperationCanceledException)
         {

@@ -35,13 +35,17 @@ fails, add `/l*v install.log` to see why.
 ## Run several steps
 
 Choose **Add sequence** to do more than install one package, such as stopping a service, installing an app, creating a
-shortcut, waiting a minute, and starting the service again. Steps can run PowerShell, install a package, or wait. Deploy
-and schedule a sequence like a package.
+shortcut, waiting a minute, and starting the service again. Steps can run PowerShell, install a package, wait, or restart the PC.
+Deploy and schedule a sequence like a package.
 
 - If a step fails, the rest are skipped, except those set to **run even if an earlier step fails**. Retrying starts
   again from the first step.
 - Scripts run in Windows PowerShell as SYSTEM, so there's no signed-in user, mapped drives, or anyone to answer a prompt.
   They stop at the first error, and a script that ends with `exit` and a number other than 0 counts as failed.
+- After a restart, the next step starts once the PC is back. If it isn't back within the time limit for installers in
+  Settings, the sequence fails. That can happen if the PC asks for a BitLocker PIN when it starts.
+- Restarting closes the apps of people who are signed in, without saving, once the warning time is up. A sequence can't
+  restart the PC that the server runs on.
 - What a script writes is saved in its log. Everyone who can use the server can read scripts and logs, so **don't put
   passwords in them**.
 - If the server stops partway through, the remaining steps don't run. History shows which step each PC was on.
