@@ -49,6 +49,8 @@ public static class Friendly
         };
     }
 
+    public static string Count(int computers) => computers == 1 ? "1 PC" : $"{computers:N0} PCs";
+
     public static string Time(DateTimeOffset at) => at.LocalDateTime.ToString("t");
 
     public static string ExactDate(DateTimeOffset at) => at.LocalDateTime.ToString("f");
@@ -230,13 +232,16 @@ public sealed class ChangeRow(Change change)
 }
 
 /// <summary>A scheduled deployment, worded for display.</summary>
-public sealed class ScheduleRow(Schedule schedule)
+/// <param name="groups">All the groups of PCs, to name the ones it uses.</param>
+public sealed class ScheduleRow(Schedule schedule, IReadOnlyList<ComputerGroup> groups)
 {
     public Schedule Schedule { get; } = schedule;
     public string Starts { get; } = Friendly.Date(schedule.StartAt);
     public string StartsExactly { get; } = Friendly.ExactDate(schedule.StartAt);
     public string Name { get; } = schedule.Name;
-    public string Count { get; } = schedule.Computers.Length == 1 ? "· 1 PC" : $"· {schedule.Computers.Length} PCs";
+    /// <summary>Which PCs are in a group is only known for sure when it starts.</summary>
+    public string Count { get; } = "· " + Friendly.Count(Used(schedule, groups).SelectMany(g => g.Computers).Concat(schedule.Computers)
+        .Distinct(StringComparer.OrdinalIgnoreCase).Count()) + (schedule.GroupIds.Length > 0 ? " now" : "");
     public string CreatedBy { get; } = schedule.CreatedBy;
     public string Who { get; } = Friendly.Account(schedule.CreatedBy);
     public string RemoveLabel { get; } = schedule.State == ScheduleState.Running ? "Cancel deployment" : "Remove";
@@ -257,8 +262,37 @@ public sealed class ScheduleRow(Schedule schedule)
               + $"{schedule.StartAt.AddMinutes(schedule.RetryMinutes).LocalDateTime:dddd} at "
               + $"{schedule.StartAt.AddMinutes(schedule.RetryMinutes).LocalDateTime:t}:"
             : "",
-        string.Join(", ", schedule.Computers)
+        string.Join(", ", Used(schedule, groups).Select(g => g.Name).Concat(schedule.Computers))
     }.Where(t => t != ""));
+
+    private static IEnumerable<ComputerGroup> Used(Schedule schedule, IEnumerable<ComputerGroup> groups) =>
+        groups.Where(g => schedule.GroupIds.Contains(g.Id));
+}
+
+/// <summary>A group of PCs, worded for display.</summary>
+public sealed class ComputerGroupRow(ComputerGroup group, bool isChosen, Action chosen) : Observable
+{
+    private bool _isChosen = isChosen;
+
+    public ComputerGroup Group => group;
+    public string Name => group.Name;
+    public string Count { get; } = Friendly.Count(group.Computers.Length);
+    public bool IsDirectory => group.Directory is not null;
+    public string Source { get; } = group.Directory is null ? "List of PCs" : "Active Directory";
+    public string Detail { get; } = group.Directory is { } source ? $"{source.Name}, in {source.Location}" : string.Join(", ", group.Computers);
+    public string CountDetail { get; } = group.Directory is null ? "" : "When last looked up. It's looked up again whenever you deploy.";
+
+    /// <summary>Whether to deploy to it.</summary>
+    public bool IsChosen
+    {
+        get => _isChosen;
+        set
+        {
+            if (_isChosen == value) return;
+            Set(ref _isChosen, value);
+            chosen();
+        }
+    }
 }
 
 /// <summary>A choice in a list, such as "30 minutes".</summary>
@@ -303,6 +337,8 @@ public sealed class MainViewModel : Observable
     public ObservableCollection<HistoryRow> Recent { get; } = [];
     public ObservableCollection<ScheduleRow> Schedules { get; } = [];
     public ChangeList Changes { get; }
+    /// <summary>By name.</summary>
+    public ObservableCollection<ComputerGroupRow> ComputerGroups { get; } = [];
 
     public Choice[] ParallelChoices { get; } = [.. new[] { 1, 2, 4, 8, 16, 32 }.Select(n => new Choice(n == 1 ? "1 PC" : $"{n} PCs", n))];
     public Choice[] TimeoutChoices { get; } =
@@ -356,8 +392,21 @@ public sealed class MainViewModel : Observable
     public string Computers
     {
         get => _computers;
-        set { Set(ref _computers, value); Notify(nameof(CanDeploy)); Notify(nameof(CanSchedule)); Notify(nameof(DeployLabel)); }
+        set { Set(ref _computers, value); NotifyComputers(); }
     }
+
+    public ComputerGroup[] ChosenGroups => [.. ComputerGroups.Where(g => g.IsChosen).Select(g => g.Group)];
+    public long[] ChosenGroupIds => [.. ChosenGroups.Select(g => g.Id)];
+
+    /// <summary>The PCs typed in and those in the chosen groups, as far as we know. The server looks them up again.</summary>
+    public string[] KnownComputers =>
+        BatchDeployer.ParseComputers(string.Join('\n', ChosenGroups.SelectMany(g => g.Computers).Prepend(Computers)));
+
+    public string GroupsLabel => ChosenGroups.Length == 0 ? "Groups" : $"Groups ({ChosenGroups.Length})";
+
+    public string ComputersHint => ChosenGroups is { Length: > 0 } chosen
+        ? $"Also deploying to {string.Join(", ", chosen.Select(g => $"{g.Name} ({Friendly.Count(g.Computers.Length)})"))}."
+        : "One per line, or separated by commas.";
 
     /// <summary>Reinstall on PCs that already have the package.</summary>
     public bool Force { get => _force; set => Set(ref _force, value); }
@@ -379,18 +428,14 @@ public sealed class MainViewModel : Observable
     public bool IsIdle => !IsRunning && !IsStarting;
     public bool HasSelection => SelectedRow is not null;
     public bool CanDeploy => IsIdle && CanSchedule;
-    public bool CanSchedule => HasSelection && BatchDeployer.ParseComputers(Computers).Length > 0;
+    public bool CanSchedule => HasSelection && (KnownComputers.Length > 0 || ChosenGroups.Length > 0);
 
     /// <summary>Leaves out PCs with an unknown result, because their installer may still be running.</summary>
     public bool CanRetry => IsIdle && Targets.Any(t => t.State == TargetState.Failure);
 
     /// <summary>Shows how many PCs will be affected before you commit.</summary>
-    public string DeployLabel => BatchDeployer.ParseComputers(Computers).Length switch
-    {
-        0 => "_Deploy",
-        1 => "_Deploy to 1 PC",
-        var count => $"_Deploy to {count} PCs"
-    };
+    public string DeployLabel => (KnownComputers.Length == 0 ? "_Deploy" : $"_Deploy to {Friendly.Count(KnownComputers.Length)}")
+        + (ChosenGroups.Length > 0 ? "…" : ""); // Asks first, because a group can hold more PCs than expected.
 
     /// <summary>Without the domain, so it fits.</summary>
     public string ServerName => _server.Computer == "" ? "This PC" : _server.Computer.Split('.')[0];
@@ -418,6 +463,8 @@ public sealed class MainViewModel : Observable
             History.Reset();
             Recent.Clear();
             Schedules.Clear();
+            ComputerGroups.Clear();
+            NotifyComputers();
             Changes.Reset();
             Summary = "";
             IsRunning = false;
@@ -458,6 +505,8 @@ public sealed class MainViewModel : Observable
             {
                 Options = await _server.GetOptionsAsync();
                 ShowItems(await _server.GetPackagesAsync(), await _server.GetSequencesAsync());
+                ShowComputerGroups(await _server.GetComputerGroupsAsync());
+                _schedulesRevision = -1; // Schedules show the names of their groups.
                 _packagesRevision = state.PackagesRevision;
             }
             ShowRun(state.Run);
@@ -474,7 +523,7 @@ public sealed class MainViewModel : Observable
             {
                 var schedules = await _server.GetSchedulesAsync();
                 Schedules.Clear();
-                foreach (var schedule in schedules) Schedules.Add(new(schedule));
+                foreach (var schedule in schedules) Schedules.Add(new(schedule, [.. ComputerGroups.Select(g => g.Group)]));
                 _schedulesRevision = state.SchedulesRevision;
             }
             CanCheckUpdates = !state.IsCheckingUpdates;
@@ -520,6 +569,12 @@ public sealed class MainViewModel : Observable
         await RefreshAsync();
     }
 
+    public async Task DeleteComputerGroupAsync(ComputerGroup group)
+    {
+        await _server.DeleteComputerGroupAsync(group.Id);
+        await RefreshAsync();
+    }
+
     public async Task RemoveScheduleAsync(Schedule schedule)
     {
         await _server.RemoveScheduleAsync(schedule.Id);
@@ -546,12 +601,21 @@ public sealed class MainViewModel : Observable
         await RefreshAsync();
     }
 
-    public async Task DeployAsync()
+    /// <param name="confirm">Asks whether to go ahead with the PCs that are in the chosen groups. Not needed for typed ones.</param>
+    public async Task DeployAsync(Func<ItemRow, string[], bool, bool>? confirm = null)
     {
         if (!CanDeploy) return;
+        var (item, computers, groups, force) = (SelectedRow!, BatchDeployer.ParseComputers(Computers), ChosenGroupIds, Force);
         await StartAsync(async () =>
         {
-            var run = await _server.StartRunAsync(new(SelectedRow!.Id, BatchDeployer.ParseComputers(Computers), Force, SelectedRow.ItemKind));
+            if (groups.Length > 0)
+            {
+                computers = await _server.GetComputersAsync(new(groups, computers));
+                if (computers.Length == 0) throw new ServerException("There are no PCs in the chosen groups.");
+                if (confirm?.Invoke(item, computers, force) == false) return;
+            }
+            // Sends the PCs and not the groups, so it's exactly the ones that were confirmed.
+            var run = await _server.StartRunAsync(new(item.Id, computers, force, item.ItemKind));
             _runId = run.Id;
         });
     }
@@ -579,6 +643,20 @@ public sealed class MainViewModel : Observable
         {
             IsStarting = false;
         }
+    }
+
+    private void NotifyComputers()
+    {
+        foreach (var name in new[] { nameof(CanDeploy), nameof(CanSchedule), nameof(DeployLabel), nameof(GroupsLabel), nameof(ComputersHint) })
+            Notify(name);
+    }
+
+    private void ShowComputerGroups(ComputerGroup[] groups)
+    {
+        var chosen = ChosenGroupIds;
+        ComputerGroups.Clear();
+        foreach (var group in groups) ComputerGroups.Add(new(group, chosen.Contains(group.Id), NotifyComputers));
+        NotifyComputers();
     }
 
     private void NotifyRunning()

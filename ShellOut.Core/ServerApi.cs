@@ -7,7 +7,7 @@ namespace ShellOut.Core;
 public static class ServerApi
 {
     /// <summary>Raise this when a change would confuse an older app or server.</summary>
-    public const int Version = 6;
+    public const int Version = 7;
     public const string PipeName = "ShellOut";
 
     public static readonly JsonSerializerOptions Json = Configure(new(JsonSerializerDefaults.Web));
@@ -39,8 +39,11 @@ public sealed record GroupRequest(ItemReference[] Items, string Group);
 public sealed record RunRequest(long ItemId, string[] Computers, bool Force, ItemKind Kind = ItemKind.Package);
 
 /// <param name="RetryMinutes">How long after the start to keep trying PCs that are off, or 0 to try once.</param>
+/// <param name="GroupIds">Groups of PCs to deploy to as well. Which PCs are in them is looked up at the start.</param>
 public sealed record ScheduleRequest(long ItemId, string[] Computers, bool Force, DateTimeOffset StartAt, int RetryMinutes,
-    ItemKind Kind = ItemKind.Package);
+    ItemKind Kind = ItemKind.Package, long[]? GroupIds = null);
+
+public sealed record ComputersRequest(long[] GroupIds, string[] Computers);
 
 /// <summary>A deployment of one package or sequence to some PCs.</summary>
 public sealed record RunState(long Id, string Name, bool IsFinished, RunTarget[] Targets);

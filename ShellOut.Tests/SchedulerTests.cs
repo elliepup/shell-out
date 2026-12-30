@@ -20,6 +20,7 @@ public sealed class SchedulerTests : IAsyncLifetime
     private readonly ServerClient _client;
     private readonly CancellationTokenSource _stopping = new();
     private Func<CancellationToken, Task> _install = _ => Task.CompletedTask;
+    private readonly FakeDirectory _directory = new();
     private WebApplication? _server;
     private Package _package = null!;
 
@@ -52,7 +53,7 @@ public sealed class SchedulerTests : IAsyncLifetime
             await _install(cancel);
             _deployed.Enqueue(request.Computer);
             return new(DeploymentStatus.Succeeded, "ok");
-        }, new Offline(), (computer, _) => Task.FromResult(!_off.ContainsKey(computer)), _clock);
+        }, new Offline(), (computer, _) => Task.FromResult(!_off.ContainsKey(computer)), _clock, directory: _directory);
         await _server.StartAsync();
     }
 
@@ -115,6 +116,65 @@ public sealed class SchedulerTests : IAsyncLifetime
         _off.Clear();
         await TickAsync(Night.AddMinutes(300));
         Assert.DoesNotContain("PC-3", _deployed);
+    }
+
+    [Fact]
+    public async Task LooksUpGroupsAtTheStart()
+    {
+        _directory.Computers = ["LAB-1"];
+        var lab = await _client.SaveComputerGroupAsync(new(0, "Lab", []) { Directory = FakeDirectory.Lab });
+        var desk = await _client.SaveComputerGroupAsync(new(0, "Desk", ["PC-1", "PC-2"]));
+        var schedule = await _client.AddScheduleAsync(new(_package.Id, ["PC-9", "pc-1"], false, Night, 240, GroupIds: [lab.Id, desk.Id]));
+        Assert.Equal([lab.Id, desk.Id], Assert.Single(await _client.GetSchedulesAsync()).GroupIds);
+        Assert.Contains("uses this group", (await Assert.ThrowsAsync<ServerException>(() => _client.DeleteComputerGroupAsync(desk.Id))).Message);
+        Assert.Contains("the group Lab", (await _client.GetChangesAsync(new(Area: ChangeArea.Schedule))).Items[0].Description);
+
+        // Both change before it starts.
+        _directory.Computers = ["LAB-1", "LAB-2"];
+        await _client.SaveComputerGroupAsync(desk with { Computers = ["PC-1", "PC-3"] });
+        _off["LAB-2"] = true;
+        await TickAsync(Night);
+        Assert.Equal(["LAB-1", "PC-3", "PC-9", "pc-1"], _deployed.Order(StringComparer.Ordinal));
+
+        // Later changes don't affect what's left to do, and the groups are free again.
+        schedule = Assert.Single(await _client.GetSchedulesAsync());
+        Assert.Equal((ScheduleState.Retrying, "LAB-2", 0), (schedule.State, Assert.Single(schedule.Computers), schedule.GroupIds.Length));
+        _directory.Computers = ["LAB-7"];
+        await _client.DeleteComputerGroupAsync(lab.Id);
+        _off.Clear();
+        await TickAsync(Night.AddMinutes(10));
+        Assert.Contains("LAB-2", _deployed);
+        Assert.DoesNotContain("LAB-7", _deployed);
+        Assert.Empty(await _client.GetSchedulesAsync());
+    }
+
+    [Fact]
+    public async Task WaitsForActiveDirectoryToComeBack()
+    {
+        _directory.Computers = ["LAB-1"];
+        var lab = await _client.SaveComputerGroupAsync(new(0, "Lab", []) { Directory = FakeDirectory.Lab });
+        ScheduleRequest request = new(_package.Id, [], false, Night, 0, GroupIds: [lab.Id]);
+        await _client.AddScheduleAsync(request);
+        _directory.IsDown = true;
+        await TickAsync(Night);
+        Assert.Equal(ScheduleState.Waiting, Assert.Single(await _client.GetSchedulesAsync()).State);
+        _directory.IsDown = false;
+        await TickAsync(Night.AddMinutes(2));
+        Assert.Equal(["LAB-1"], _deployed);
+
+        // Doesn't wait forever, and never starts with nothing or with old information.
+        await _client.AddScheduleAsync(request with { StartAt = Night.AddDays(1) });
+        _directory.IsDown = true;
+        await TickAsync(Night.AddDays(1).AddMinutes(14.5));
+        var schedule = Assert.Single(await _client.GetSchedulesAsync());
+        Assert.Equal(ScheduleState.Ended, schedule.State);
+        Assert.Contains("Active Directory", schedule.Note);
+        await _client.RemoveScheduleAsync(schedule.Id);
+        (_directory.IsDown, _directory.Computers) = (false, []);
+        await _client.AddScheduleAsync(request with { StartAt = Night.AddDays(2) });
+        await TickAsync(Night.AddDays(2));
+        Assert.Contains("no PCs", Assert.Single(await _client.GetSchedulesAsync()).Note);
+        Assert.Single(_deployed);
     }
 
     [Fact]

@@ -334,6 +334,40 @@
             </DataTemplate.Triggers>
         </DataTemplate>
 
+        <DataTemplate DataType="{x:Type local:ComputerGroupRow}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="44" />
+                    <ColumnDefinition />
+                    <ColumnDefinition Width="140" />
+                    <ColumnDefinition Width="100" />
+                    <ColumnDefinition Width="72" />
+                </Grid.ColumnDefinitions>
+                <Border Width="32" Height="32" HorizontalAlignment="Left" VerticalAlignment="Center" Background="{DynamicResource Sunken}" CornerRadius="8">
+                    <TextBlock x:Name="SourceIcon" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="14"
+                               Foreground="{DynamicResource TextSecondary}" Style="{StaticResource Icon}" Text="&#xE7F4;" />
+                </Border>
+                <StackPanel Grid.Column="1" Margin="0,0,24,0" VerticalAlignment="Center">
+                    <TextBlock FontWeight="SemiBold" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="{Binding Detail}" TextTrimming="CharacterEllipsis"
+                               TextWrapping="NoWrap" ToolTip="{Binding Detail}" />
+                </StackPanel>
+                <TextBlock Grid.Column="2" Style="{StaticResource Cell}" Text="{Binding Source}" />
+                <TextBlock Grid.Column="3" Style="{StaticResource Cell}" Text="{Binding Count}" />
+                <StackPanel Grid.Column="4" VerticalAlignment="Center" Orientation="Horizontal">
+                    <Button Margin="0,0,4,0" AutomationProperties.Name="Edit" Click="OnEditComputerGroup" Content="&#xE70F;"
+                            Style="{StaticResource IconButton}" ToolTip="Edit" />
+                    <Button AutomationProperties.Name="Remove" Click="OnRemoveComputerGroup" Content="&#xE74D;"
+                            Style="{StaticResource IconButton}" ToolTip="Remove" />
+                </StackPanel>
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsDirectory}" Value="True">
+                    <Setter TargetName="SourceIcon" Property="Text" Value="&#xE716;" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
         <DataTemplate DataType="{x:Type local:HistoryRow}">
             <Grid>
                 <Grid.ColumnDefinitions>
@@ -391,6 +425,9 @@
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Area}" Value="Schedule">
                     <Setter TargetName="AreaIcon" Property="Text" Value="&#xE787;" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Area}" Value="ComputerGroup">
+                    <Setter TargetName="AreaIcon" Property="Text" Value="&#xE7F4;" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Area}" Value="Settings">
                     <Setter TargetName="AreaIcon" Property="Text" Value="&#xE713;" />
@@ -559,12 +596,74 @@
                                                    Text="{Binding SelectedRow.Name, FallbackValue='Nothing chosen'}"
                                                    TextTrimming="CharacterEllipsis" />
                                     </DockPanel>
-                                    <Label Margin="0,12,0,6" Content="_Computers" Style="{StaticResource FieldLabel}"
-                                           Target="{Binding ElementName=ComputersBox}" />
+                                    <DockPanel Margin="0,8,0,4" LastChildFill="False">
+                                        <Label Margin="0" VerticalAlignment="Center" Content="_Computers" Style="{StaticResource FieldLabel}"
+                                               Target="{Binding ElementName=ComputersBox}" />
+                                        <!-- Can't be clicked while its list is open, or the click that closes the list would open it again. -->
+                                        <ToggleButton x:Name="GroupsButton" DockPanel.Dock="Right" IsEnabled="{Binding IsIdle}">
+                                            <ToggleButton.Style>
+                                                <Style BasedOn="{StaticResource DropDownButton}" TargetType="ToggleButton">
+                                                    <Setter Property="Content" Value="{Binding GroupsLabel}" />
+                                                    <Style.Triggers>
+                                                        <Trigger Property="IsChecked" Value="True">
+                                                            <Setter Property="IsHitTestVisible" Value="False" />
+                                                        </Trigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </ToggleButton.Style>
+                                        </ToggleButton>
+                                        <Popup x:Name="GroupsPopup" AllowsTransparency="True" StaysOpen="False"
+                                               IsOpen="{Binding IsChecked, ElementName=GroupsButton}" Placement="Custom"
+                                               PlacementTarget="{Binding ElementName=ComputersBox}" PreviewKeyDown="OnGroupsKeyDown">
+                                            <Border Width="280" Margin="12,4,12,16" Padding="6" Background="{DynamicResource Surface}"
+                                                    BorderBrush="{DynamicResource LineStrong}" BorderThickness="1" CornerRadius="10">
+                                                <Border.Effect>
+                                                    <DropShadowEffect BlurRadius="14" Direction="270" Opacity="0.16" ShadowDepth="3" />
+                                                </Border.Effect>
+                                                <StackPanel TextElement.Foreground="{DynamicResource Text}">
+                                                    <ScrollViewer MaxHeight="260" Focusable="False">
+                                                        <ItemsControl Focusable="False" ItemsSource="{Binding ComputerGroups}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <DockPanel Height="34" Margin="8,0,10,0">
+                                                                        <TextBlock Margin="12,0,0,0" VerticalAlignment="Center" DockPanel.Dock="Right" FontSize="12"
+                                                                                   Foreground="{DynamicResource TextTertiary}" Text="{Binding Count}" />
+                                                                        <CheckBox VerticalAlignment="Center" IsChecked="{Binding IsChosen}" ToolTip="{Binding Detail}">
+                                                                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                                                        </CheckBox>
+                                                                    </DockPanel>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                    </ScrollViewer>
+                                                    <TextBlock Margin="8,8,8,10" Text="Save PCs you often deploy to together as a group.">
+                                                        <TextBlock.Style>
+                                                            <Style BasedOn="{StaticResource Hint}" TargetType="TextBlock">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding ComputerGroups.Count}" Value="0">
+                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                    <Border Margin="0,6,0,0" Padding="0,6,0,0" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0">
+                                                        <DockPanel LastChildFill="False">
+                                                            <Button Click="OnAddComputerGroup" Content="New group…" Style="{StaticResource GhostButton}" />
+                                                            <Button Click="OnManageComputerGroups" Content="Manage" DockPanel.Dock="Right"
+                                                                    Style="{StaticResource GhostButton}" />
+                                                        </DockPanel>
+                                                    </Border>
+                                                </StackPanel>
+                                            </Border>
+                                        </Popup>
+                                    </DockPanel>
                                     <TextBox x:Name="ComputersBox" Height="92" Padding="8,7" AcceptsReturn="True"
                                              IsEnabled="{Binding IsIdle}" Text="{Binding Computers, UpdateSourceTrigger=PropertyChanged}"
                                              VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" />
-                                    <TextBlock Style="{StaticResource Hint}" Text="One per line, or separated by commas." />
+                                    <TextBlock Style="{StaticResource Hint}" Text="{Binding ComputersHint}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                               ToolTip="{Binding ComputersHint}" />
                                     <DockPanel Margin="0,16,0,0" LastChildFill="False">
                                         <CheckBox VerticalAlignment="Center" Content="Re_install if already installed"
                                                   IsChecked="{Binding Force}" IsEnabled="{Binding IsIdle}" />
@@ -714,6 +813,57 @@
                 </DockPanel>
             </TabItem>
 
+            <TabItem x:Name="ComputersTab" Header="Computers" Tag="&#xE7F4;">
+                <DockPanel>
+                    <DockPanel Margin="0,0,0,20" DockPanel.Dock="Top" LastChildFill="False">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource PageTitle}" Text="Computers" />
+                            <TextBlock Margin="0,4,0,0" FontSize="13" Style="{StaticResource Hint}"
+                                       Text="Groups of PCs to deploy to together. Everyone who uses this server sees them." />
+                        </StackPanel>
+                        <Button VerticalAlignment="Bottom" Click="OnAddComputerGroup" Content="_Add group" DockPanel.Dock="Right" Tag="&#xE710;" />
+                    </DockPanel>
+                    <Border Style="{StaticResource Card}">
+                        <Grid>
+                            <DockPanel>
+                                <Border Style="{StaticResource TableHeader}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="44" />
+                                            <ColumnDefinition />
+                                            <ColumnDefinition Width="140" />
+                                            <ColumnDefinition Width="172" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="1" Style="{StaticResource ColumnHeader}" Text="Name" />
+                                        <TextBlock Grid.Column="2" Style="{StaticResource ColumnHeader}" Text="From" />
+                                        <TextBlock Grid.Column="3" Style="{StaticResource ColumnHeader}" Text="PCs" />
+                                    </Grid>
+                                </Border>
+                                <ListBox x:Name="ComputerGroupList" AutomationProperties.Name="Groups of PCs"
+                                         ItemContainerStyle="{StaticResource TableRow}" ItemsSource="{Binding ComputerGroups}" />
+                            </DockPanel>
+                            <Button Margin="12,52,12,12" Click="OnAddComputerGroup">
+                                <Button.Style>
+                                    <Style BasedOn="{StaticResource EmptyButton}" TargetType="Button">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding ComputerGroups.Count}" Value="0">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                                <StackPanel>
+                                    <TextBlock HorizontalAlignment="Center" Text="Add your first group" />
+                                    <TextBlock FontWeight="Normal" Style="{StaticResource Hint}" Text="Type a list of PCs, or use a group from Active Directory."
+                                               TextAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                    </Border>
+                </DockPanel>
+            </TabItem>
+
             <TabItem x:Name="HistoryTab" Header="History" Tag="&#xE81C;">
                 <DockPanel>
                     <StackPanel Margin="0,0,0,20" DockPanel.Dock="Top">
@@ -784,7 +934,7 @@
                 <DockPanel>
                     <StackPanel Margin="0,0,0,20" DockPanel.Dock="Top">
                         <TextBlock Style="{StaticResource PageTitle}" Text="Changes" />
-                        <TextBlock Margin="0,4,0,0" FontSize="13" Style="{StaticResource Hint}" Text="Who changed packages, sequences, schedules, and settings on this server." />
+                        <TextBlock Margin="0,4,0,0" FontSize="13" Style="{StaticResource Hint}" Text="Who changed packages, sequences, schedules, groups, and settings on this server." />
                     </StackPanel>
                     <StackPanel Margin="0,0,0,16" DataContext="{Binding Changes}" DockPanel.Dock="Top">
                         <DockPanel>

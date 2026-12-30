@@ -43,7 +43,11 @@ public enum ScheduleState
 /// <param name="Note">What went wrong, if it has ended.</param>
 public sealed record Schedule(long Id, long ItemId, string Name, string[] Computers, bool Force,
     DateTimeOffset StartAt, int RetryMinutes, string CreatedBy, DateTimeOffset NextAt,
-    ScheduleState State = ScheduleState.Waiting, string Note = "", ItemKind Kind = ItemKind.Package);
+    ScheduleState State = ScheduleState.Waiting, string Note = "", ItemKind Kind = ItemKind.Package)
+{
+    /// <summary>Groups whose PCs are added at the start. Empty after that, because the PCs are then in the list.</summary>
+    public long[] GroupIds { get; init; } = [];
+}
 
 /// <summary>Something a person changed, kept so it's clear who did what.</summary>
 /// <param name="Subject">What was changed, such as a package's name.</param>
@@ -106,6 +110,11 @@ public sealed class Store
                 id INTEGER PRIMARY KEY,
                 name TEXT NOT NULL,
                 steps TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS computer_groups (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                computers TEXT NOT NULL,
+                directory TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS options (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 value TEXT NOT NULL);
@@ -120,6 +129,7 @@ public sealed class Store
         AddColumn("deployments", "started_by", "");
         AddColumn("deployments", "kind", "Package");
         AddColumn("schedules", "kind", "Package");
+        AddColumn("schedules", "group_ids", "[]");
         AddColumn("packages", "group_name", "");
         AddColumn("sequences", "group_name", "");
         // Earlier versions didn't record the area, but how they worded a change shows it.
@@ -335,38 +345,67 @@ public sealed class Store
 
     /// <summary>Soonest first.</summary>
     public List<Schedule> GetSchedules() => [.. Query("""
-        SELECT id, package_id, package_name, computers, force, start_at, retry_minutes, created_by, next_at, state, note, kind
+        SELECT id, package_id, package_name, computers, force, start_at, retry_minutes, created_by, next_at, state, note, kind, group_ids
         FROM schedules
         """,
         r => new Schedule(r.GetInt64(0), r.GetInt64(1), r.GetString(2),
             JsonSerializer.Deserialize<string[]>(r.GetString(3), Json) ?? [], r.GetBoolean(4), r.GetDateTimeOffset(5),
             r.GetInt32(6), r.GetString(7), r.GetDateTimeOffset(8), Enum.Parse<ScheduleState>(r.GetString(9)), r.GetString(10),
-            Enum.Parse<ItemKind>(r.GetString(11))))
+            Enum.Parse<ItemKind>(r.GetString(11)))
+            { GroupIds = JsonSerializer.Deserialize<long[]>(r.GetString(12), Json) ?? [] })
         .OrderBy(s => s.NextAt)];
 
     public Schedule AddSchedule(Schedule schedule) => schedule with
     {
         Id = Query("""
             INSERT INTO schedules (package_id, package_name, computers, force, start_at, retry_minutes, created_by,
-                next_at, state, note, kind)
-            VALUES ($item, $name, $computers, $force, $start, $retry, $by, $next, $state, $note, $kind) RETURNING id
+                next_at, state, note, kind, group_ids)
+            VALUES ($item, $name, $computers, $force, $start, $retry, $by, $next, $state, $note, $kind, $groups) RETURNING id
             """, r => r.GetInt64(0),
             ("$item", schedule.ItemId), ("$name", schedule.Name), ("$kind", schedule.Kind.ToString()),
             ("$computers", JsonSerializer.Serialize(schedule.Computers, Json)), ("$force", schedule.Force),
             ("$start", Format(schedule.StartAt)), ("$retry", schedule.RetryMinutes), ("$by", schedule.CreatedBy),
-            ("$next", Format(schedule.NextAt)), ("$state", schedule.State.ToString()), ("$note", schedule.Note))[0]
+            ("$next", Format(schedule.NextAt)), ("$state", schedule.State.ToString()), ("$note", schedule.Note),
+            ("$groups", JsonSerializer.Serialize(schedule.GroupIds, Json)))[0]
     };
 
     /// <summary>Saves how far a schedule has got.</summary>
     /// <returns>False if it was removed in the meantime.</returns>
     public bool UpdateSchedule(Schedule schedule) => Query("""
-        UPDATE schedules SET computers = $computers, next_at = $next, state = $state, note = $note
+        UPDATE schedules SET computers = $computers, group_ids = $groups, next_at = $next, state = $state, note = $note
         WHERE id = $id RETURNING id
         """, r => r.GetInt64(0),
         ("$computers", JsonSerializer.Serialize(schedule.Computers, Json)), ("$next", Format(schedule.NextAt)),
-        ("$state", schedule.State.ToString()), ("$note", schedule.Note), ("$id", schedule.Id)).Count > 0;
+        ("$state", schedule.State.ToString()), ("$note", schedule.Note), ("$id", schedule.Id),
+        ("$groups", JsonSerializer.Serialize(schedule.GroupIds, Json))).Count > 0;
 
     public void DeleteSchedule(long id) => Execute("DELETE FROM schedules WHERE id = $id", ("$id", id));
+
+    public List<ComputerGroup> GetComputerGroups() => Query(
+        "SELECT id, name, computers, directory FROM computer_groups ORDER BY name COLLATE NOCASE",
+        r => new ComputerGroup(r.GetInt64(0), r.GetString(1), JsonSerializer.Deserialize<string[]>(r.GetString(2), Json) ?? [])
+            { Directory = JsonSerializer.Deserialize<DirectoryGroup>(r.GetString(3), Json) });
+
+    /// <returns>The group with its new ID, if it didn't have one.</returns>
+    public ComputerGroup SaveComputerGroup(ComputerGroup group)
+    {
+        (string, object?)[] values = [("$name", group.Name), ("$computers", JsonSerializer.Serialize(group.Computers, Json)),
+            ("$directory", JsonSerializer.Serialize(group.Directory, Json))];
+        if (group.Id == 0)
+            return group with
+            {
+                Id = Query("INSERT INTO computer_groups (name, computers, directory) VALUES ($name, $computers, $directory) RETURNING id",
+                    r => r.GetInt64(0), values)[0]
+            };
+        Execute("UPDATE computer_groups SET name = $name, computers = $computers, directory = $directory WHERE id = $id",
+            [.. values, ("$id", group.Id)]);
+        return group;
+    }
+
+    public void SetGroupComputers(long id, string[] computers) => Execute("UPDATE computer_groups SET computers = $computers WHERE id = $id",
+        ("$computers", JsonSerializer.Serialize(computers, Json)), ("$id", id));
+
+    public void DeleteComputerGroup(long id) => Execute("DELETE FROM computer_groups WHERE id = $id", ("$id", id));
 
     public ServerOptions GetOptions() =>
         Query("SELECT value FROM options", r => JsonSerializer.Deserialize<ServerOptions>(r.GetString(0), Json)).FirstOrDefault() ?? new();

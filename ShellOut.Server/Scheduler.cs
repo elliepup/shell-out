@@ -6,7 +6,7 @@ namespace ShellOut.Server;
 public delegate Task<bool> ReachableFunction(string computer, CancellationToken cancel);
 
 /// <summary>Starts deployments at their scheduled time, then keeps trying PCs that were off.</summary>
-public sealed class Scheduler(Store store, Runs runs, ReachableFunction isReachable, TimeProvider time,
+public sealed class Scheduler(Store store, Runs runs, ComputerGroups groups, ReachableFunction isReachable, TimeProvider time,
     ILogger<Scheduler> logger) : BackgroundService
 {
     public static readonly TimeSpan RetryInterval = TimeSpan.FromMinutes(10);
@@ -24,11 +24,12 @@ public sealed class Scheduler(Store store, Runs runs, ReachableFunction isReacha
     {
         var item = runs.FindItem(request.Kind, request.ItemId);
         var computers = BatchDeployer.ParseComputers(string.Join('\n', request.Computers));
-        if (computers.Length == 0) throw new ServerException("Enter at least one computer.");
+        var groupIds = (request.GroupIds ?? []).Distinct().ToArray();
+        if (computers.Length == 0 && groupIds.Length == 0) throw new ServerException("Enter at least one computer or choose a group.");
         if (request.StartAt < time.GetUtcNow()) throw new ServerException("Choose a time in the future.");
         if (request.RetryMinutes < 0) throw new ServerException("Choose how long to keep trying.");
-        var schedule = store.AddSchedule(new(0, item.Id, item.Name, computers, request.Force, request.StartAt,
-            request.RetryMinutes, user, request.StartAt, Kind: item.Kind));
+        var schedule = groups.AddSchedule(new(0, item.Id, item.Name, computers, request.Force, request.StartAt,
+            request.RetryMinutes, user, request.StartAt, Kind: item.Kind) { GroupIds = groupIds });
         store.AddChange(user, ChangeArea.Schedule, item.Name, $"Scheduled for {Describe(schedule)}");
         Changed();
         return schedule;
@@ -109,6 +110,23 @@ public sealed class Scheduler(Store store, Runs runs, ReachableFunction isReacha
                 End(schedule, "Didn't start, because the server wasn't running at the time.");
                 return;
             }
+            if (schedule.GroupIds.Length > 0)
+            {
+                try
+                {
+                    computers = groups.Resolve(schedule.GroupIds, computers, out _);
+                }
+                catch (DirectoryException ex)
+                {
+                    logger.LogWarning(ex, "Couldn't look up the PCs for {Name}", schedule.Name);
+                    // It's often a short outage, so keep trying for a while. The next check is a few seconds away.
+                    if (time.GetUtcNow() < latest - TimeSpan.FromMinutes(1)) return;
+                    throw new ServerException($"Didn't start. {ex.Message}", ex);
+                }
+                if (computers.Length == 0) throw new ServerException("Didn't start, because there were no PCs in its groups.");
+                // From here on, only these PCs matter, even if the groups change.
+                schedule = schedule with { Computers = computers, GroupIds = [] };
+            }
         }
         else
         {
@@ -151,8 +169,8 @@ public sealed class Scheduler(Store store, Runs runs, ReachableFunction isReacha
     private void End(Schedule schedule, string note) =>
         store.UpdateSchedule(schedule with { State = ScheduleState.Ended, Note = note });
 
-    private static string Describe(Schedule schedule) =>
-        $"{schedule.StartAt.LocalDateTime:g} on {string.Join(", ", schedule.Computers)}";
+    private string Describe(Schedule schedule) => $"{schedule.StartAt.LocalDateTime:g} on "
+        + string.Join(", ", groups.GetNames(schedule.GroupIds).Select(n => $"the group {n}").Concat(schedule.Computers));
 
     private void Changed() => Interlocked.Increment(ref _revision);
 }
