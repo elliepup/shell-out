@@ -3,7 +3,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="clr-namespace:shell_out"
-    Title="Install log"
+    Title="Log"
     Width="900"
     Height="600"
     MinWidth="400"
@@ -18,7 +18,7 @@
         <!-- A borderless text box, so the path can be selected and copied. -->
         <TextBox x:Name="PathText" MinHeight="0" Margin="-2,0,0,0" Padding="0" Background="Transparent" BorderThickness="0" FontSize="12"
                  Foreground="{DynamicResource TextTertiary}"
-                 AutomationProperties.Name="Log file location" IsReadOnly="True" />
+                 AutomationProperties.Name="Where this is from" IsReadOnly="True" />
         <TextBox x:Name="LogText" Grid.Row="1" Margin="0,12,0,0" Padding="10,8,14,14" AutomationProperties.Name="Log"
                  FontFamily="Cascadia Mono, Consolas" FontSize="12" HorizontalScrollBarVisibility="Auto"
                  IsReadOnly="True" VerticalContentAlignment="Stretch" VerticalScrollBarVisibility="Auto" />

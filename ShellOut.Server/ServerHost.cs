@@ -21,10 +21,12 @@ public static class ServerHost
     /// <param name="web">Replaces the internet in tests.</param>
     /// <param name="isReachable">Replaces the test of whether a PC is on.</param>
     /// <param name="time">Replaces the clock in tests.</param>
+    /// <param name="runScript">Replaces really running scripts in tests.</param>
     /// <param name="allowRemote">Lets the same accounts connect from other PCs.</param>
     public static WebApplication Build(DataFolder data, string pipeName, IEnumerable<SecurityIdentifier> allowed,
         DeployFunction? deploy = null, HttpMessageHandler? web = null,
-        ReachableFunction? isReachable = null, TimeProvider? time = null, bool allowRemote = false)
+        ReachableFunction? isReachable = null, TimeProvider? time = null, bool allowRemote = false,
+        ScriptFunction? runScript = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
         builder.Host.UseWindowsService(options => options.ServiceName = ServiceSetup.ServiceName);
@@ -48,7 +50,7 @@ public static class ServerHost
         store.MarkInterrupted();
         var catalog = new WingetCatalog(data.Catalog, web);
         var downloader = new InstallerDownloader(catalog, web);
-        var deployer = new BatchDeployer(store, deploy, data.Logs);
+        var deployer = new BatchDeployer(store, deploy, data.Logs, runScript);
         builder.Services.AddSingleton(new Runs(store, deployer));
         builder.Services.AddHostedService(services => services.GetRequiredService<Runs>());
         // Added after Runs, so it stops first and doesn't start anything new while deployments are being cancelled.
@@ -76,6 +78,8 @@ public static class ServerHost
         var stopping = app.Lifetime.ApplicationStopping;
         var account = WindowsIdentity.GetCurrent().Name;
         var savingOptions = new Lock();
+        // Keeps a package from being removed while a sequence that uses it is being saved.
+        var savingItems = new Lock();
 
         api.MapGet("/state", (long? run) => new ServerState(ServerApi.Version, account, updates.Revision, runs.Revision,
             scheduler.Revision, catalog.DownloadedAt, updates.IsChecking, updates.Error, runs.Get(run)));
@@ -94,14 +98,50 @@ public static class ServerHost
         });
         api.MapDelete("/packages/{id:long}", (long id, HttpContext context) =>
         {
-            if (store.GetSchedules().Any(s => s.PackageId == id && s.State != ScheduleState.Ended))
-                throw new ServerException("This package has a scheduled deployment. Remove that first, on the Scheduled tab.");
-            if (store.GetPackages().Find(p => p.Id == id) is not { } package) return Results.NoContent();
-            store.DeletePackage(id);
-            store.AddChange(GetUser(context), package.Name, "Removed");
+            lock (savingItems)
+            {
+                CheckNotScheduled(ItemKind.Package, id);
+                if (store.GetSequences().Find(s => s.Steps.Any(t => t.Kind == StepKind.Package && t.PackageId == id)) is { } user)
+                    throw new ServerException($"The sequence {user.Name} installs this package. Take it out of there first.");
+                if (store.GetPackages().Find(p => p.Id == id) is not { } package) return Results.NoContent();
+                store.DeletePackage(id);
+                store.AddChange(GetUser(context), package.Name, "Removed");
+            }
             updates.PackageChanged(id);
             return Results.NoContent();
         });
+
+        api.MapGet("/sequences", () => store.GetSequences());
+        api.MapPost("/sequences", (Sequence sequence, HttpContext context) =>
+        {
+            sequence = sequence with { Name = (sequence.Name ?? "").Trim(), Steps = sequence.Steps ?? [] };
+            if (sequence.GetProblem() is { } problem) throw new ServerException(problem);
+            lock (savingItems)
+            {
+                var packages = store.GetPackages().ToDictionary(p => p.Id, p => p.Name);
+                if (sequence.Steps.Any(s => s.Kind == StepKind.Package && !packages.ContainsKey(s.PackageId)))
+                    throw new ServerException("One of the packages in this sequence was removed. Choose another one.");
+                var before = sequence.Id == 0 ? null : store.GetSequences().Find(s => s.Id == sequence.Id)
+                    ?? throw new ServerException("Someone removed that sequence.");
+                sequence = store.SaveSequence(sequence);
+                if (SequenceChanges.Describe(before, sequence, id => packages.GetValueOrDefault(id)) is { Length: > 0 } change)
+                    store.AddChange(GetUser(context), before?.Name ?? sequence.Name, change);
+            }
+            updates.Changed();
+            return sequence;
+        });
+        api.MapDelete("/sequences/{id:long}", (long id, HttpContext context) =>
+        {
+            CheckNotScheduled(ItemKind.Sequence, id);
+            if (store.GetSequences().Find(s => s.Id == id) is not { } sequence) return Results.NoContent();
+            store.DeleteSequence(id);
+            // Kept in full, because scripts can't be found anywhere else afterwards.
+            var packages = store.GetPackages().ToDictionary(p => p.Id, p => p.Name);
+            store.AddChange(GetUser(context), sequence.Name, SequenceChanges.DescribeRemoved(sequence, i => packages.GetValueOrDefault(i)));
+            updates.Changed();
+            return Results.NoContent();
+        });
+
         api.MapPost("/installers", async (string name, HttpRequest request, CancellationToken cancel) =>
             Results.Json(await SaveUploadAsync(data, name, request.Body, cancel), ServerApi.Json));
 
@@ -118,7 +158,7 @@ public static class ServerHost
                 deployer.Options = options;
                 store.AddChange(GetUser(context), "Server settings", change);
             }
-            updates.OptionsChanged();
+            updates.Changed();
             return Results.NoContent();
         });
         api.MapGet("/logs", async (string path, CancellationToken cancel) =>
@@ -166,6 +206,13 @@ public static class ServerHost
         api.MapPost("/releases", (Package package, CancellationToken cancel) => downloader.GetLatestAsync(package, cancel));
         api.MapPost("/downloads", (DownloadRequest request, HttpContext context) =>
             DownloadAsync(downloader, data, request, context));
+
+        void CheckNotScheduled(ItemKind kind, long id)
+        {
+            if (store.GetSchedules().Any(s => s.Kind == kind && s.ItemId == id && s.State != ScheduleState.Ended))
+                throw new ServerException($"This {kind.ToString().ToLowerInvariant()} has a scheduled deployment. "
+                    + "Remove that first, on the Scheduled page.");
+        }
     }
 
     private static Package Validate(Package package, WingetCatalog catalog, string account)

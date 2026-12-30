@@ -22,6 +22,20 @@ an account with local admin rights on the PCs you deploy to, and restart the ser
 The account that ran `install` can use the app. To let someone else use it, run `ShellOut.Server.exe allow DOMAIN\name`
 and restart the service. **Anyone you allow can run software as SYSTEM on every PC the server can manage.**
 
+## Run several steps
+
+Choose **Add sequence** to do more than install one package, such as stopping a service, installing an app, creating a
+shortcut, waiting a minute, and starting the service again. Steps can run PowerShell, install a package, or wait. Deploy
+and schedule a sequence like a package.
+
+- If a step fails, the rest are skipped, except those set to **run even if an earlier step fails**. Retrying starts
+  again from the first step.
+- Scripts run in Windows PowerShell as SYSTEM, so there's no signed-in user, mapped drives, or anyone to answer a prompt.
+  They stop at the first error, and a script that ends with `exit` and a number other than 0 counts as failed.
+- What a script writes is saved in its log. Everyone who can use the server can read scripts and logs, so **don't put
+  passwords in them**.
+- If the server stops partway through, the remaining steps don't run. History shows which step each PC was on.
+
 ## Use a server on another PC
 
 Both PCs need to be in the same domain. On your PC, make a copy of the server that doesn't need .NET installed:

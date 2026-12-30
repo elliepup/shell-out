@@ -2,7 +2,7 @@ namespace ShellOut.Core;
 
 /// <summary>How the server works, shared by everyone who uses it.</summary>
 /// <param name="MaxParallel">How many PCs to deploy to at once. Limits the load on the network and on the share holding the installer.</param>
-/// <param name="TimeoutMinutes">How long to wait for an installer to finish.</param>
+/// <param name="TimeoutMinutes">How long to wait for each installer or script. Scripts are then stopped.</param>
 /// <param name="UpdateCheckHours">How often to check for updates, or 0 to check only when asked.</param>
 public sealed record ServerOptions(int MaxParallel = 8, int TimeoutMinutes = 30, int UpdateCheckHours = 6)
 {
@@ -18,7 +18,7 @@ public sealed record ServerOptions(int MaxParallel = 8, int TimeoutMinutes = 30,
     {
         var changes = new List<string>();
         Compare("PCs at a time", before.MaxParallel, MaxParallel, "");
-        Compare("Installer time limit", before.TimeoutMinutes, TimeoutMinutes, " minutes");
+        Compare("Time limit", before.TimeoutMinutes, TimeoutMinutes, " minutes");
         Compare("Hours between update checks", before.UpdateCheckHours, UpdateCheckHours, "");
         return string.Join("; ", changes);
 

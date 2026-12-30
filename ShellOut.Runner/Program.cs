@@ -11,7 +11,7 @@ namespace ShellOut.Runner
 {
     /// <summary>
     /// Temporary service that is copied to a target PC. It is started once with "check" to see whether
-    /// the package is needed, then with "install". Each writes a JobOutput, ending in a newline once complete.
+    /// the package is needed, then with "install". Or once with "script", to run a script. Each writes a JobOutput, ending in a newline once complete.
     /// </summary>
     internal sealed class RunnerService : ServiceBase
     {
@@ -67,6 +67,7 @@ namespace ShellOut.Runner
                         FailedChecks = CheckEvaluator.GetFailures(job.Checks, CheckPhase.Before)
                     },
                     "install" => Install(job),
+                    "script" => ScriptRunner.Run(Folder, job.TimeLimitSeconds),
                     _ => throw new ArgumentException($"Unknown step \"{step}\".")
                 };
             }

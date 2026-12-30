@@ -27,4 +27,13 @@
     <SolidColorBrush x:Key="ScrollThumb" Color="#4B4A46" />
     <SolidColorBrush x:Key="ScrollThumbHover" Color="#6B6963" />
     <SolidColorBrush x:Key="SelectedLine" Color="Transparent" />
+    <!-- Scripts -->
+    <SolidColorBrush x:Key="CodeComment" Color="#8E9A88" />
+    <SolidColorBrush x:Key="CodeString" Color="#E0A878" />
+    <SolidColorBrush x:Key="CodeVariable" Color="#C3A6EC" />
+    <SolidColorBrush x:Key="CodeCommand" Color="#7FCCD5" />
+    <SolidColorBrush x:Key="CodeKeyword" Color="#8FB4F5" />
+    <SolidColorBrush x:Key="CodeParameter" Color="#CDBB7E" />
+    <SolidColorBrush x:Key="CodeNumber" Color="#EE9CC4" />
+    <SolidColorBrush x:Key="CodeSelection" Color="#24525A" />
 </ResourceDictionary>

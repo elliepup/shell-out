@@ -17,6 +17,12 @@
     WindowStartupLocation="CenterScreen">
 
     <Window.Resources>
+        <CollectionViewSource x:Key="GroupedItems" Source="{Binding Items}">
+            <CollectionViewSource.GroupDescriptions>
+                <PropertyGroupDescription PropertyName="Group" />
+            </CollectionViewSource.GroupDescriptions>
+        </CollectionViewSource>
+
         <!-- Pages, listed down the side. Set Tag to an icon. -->
         <Style TargetType="TabItem">
             <Setter Property="DockPanel.Dock" Value="Top" />
@@ -122,7 +128,7 @@
                                Foreground="{DynamicResource TextSecondary}" Text="{Binding Kind}" />
                 </Border>
                 <StackPanel VerticalAlignment="Center">
-                    <TextBlock FontWeight="SemiBold" Text="{Binding Package.Name}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock FontWeight="SemiBold" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
                     <TextBlock x:Name="StatusText" Margin="0,2,0,0" FontSize="12" Foreground="{DynamicResource TextTertiary}"
                                Text="{Binding Status}" TextWrapping="Wrap" />
                 </StackPanel>
@@ -133,6 +139,19 @@
                     <Setter TargetName="StatusText" Property="Foreground" Value="{DynamicResource AccentText}" />
                 </DataTrigger>
             </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <DataTemplate DataType="{x:Type local:SequenceRow}">
+            <DockPanel>
+                <Border Width="36" Height="36" Margin="0,0,12,0" VerticalAlignment="Top" Background="{DynamicResource Sunken}" CornerRadius="8">
+                    <TextBlock HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="15"
+                               Foreground="{DynamicResource TextSecondary}" Style="{StaticResource Icon}" Text="&#xE8FD;" />
+                </Border>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock FontWeight="SemiBold" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Margin="0,2,0,0" FontSize="12" Foreground="{DynamicResource TextTertiary}" Text="{Binding Status}" />
+                </StackPanel>
+            </DockPanel>
         </DataTemplate>
 
         <DataTemplate DataType="{x:Type local:ScheduleRow}">
@@ -146,7 +165,7 @@
                 </Grid.ColumnDefinitions>
                 <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
                     <TextBlock TextTrimming="CharacterEllipsis">
-                        <Run FontWeight="SemiBold" Text="{Binding PackageName, Mode=OneWay}" />
+                        <Run FontWeight="SemiBold" Text="{Binding Name, Mode=OneWay}" />
                         <Run Foreground="{DynamicResource TextTertiary}" Text="{Binding Count, Mode=OneWay}" />
                     </TextBlock>
                     <TextBlock MaxHeight="64" Margin="0,2,0,0" Style="{StaticResource Hint}" Text="{Binding Detail}"
@@ -191,7 +210,7 @@
                 <Control HorizontalAlignment="Left" AutomationProperties.Name="{Binding Status}" Style="{StaticResource StateBadge}"
                          ToolTip="{Binding Status}" />
                 <StackPanel Grid.Column="1" Margin="0,0,16,0" VerticalAlignment="Center">
-                    <TextBlock FontWeight="SemiBold" Text="{Binding PackageName}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock FontWeight="SemiBold" Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
                     <TextBlock MaxHeight="64" Margin="0,2,0,0" Style="{StaticResource Hint}" Text="{Binding Message}"
                                TextTrimming="CharacterEllipsis" ToolTip="{Binding Message}" />
                 </StackPanel>
@@ -213,7 +232,9 @@
                     <ColumnDefinition />
                     <ColumnDefinition Width="160" />
                     <ColumnDefinition Width="110" />
+                    <ColumnDefinition Width="72" />
                 </Grid.ColumnDefinitions>
+                <Button x:Name="DetailsButton" Grid.Column="3" Padding="0" Click="OnShowChange" Content="Details" Style="{StaticResource GhostButton}" />
                 <StackPanel Margin="0,0,24,0" VerticalAlignment="Center">
                     <TextBlock FontWeight="SemiBold" Text="{Binding Subject}" TextTrimming="CharacterEllipsis" />
                     <TextBlock MaxHeight="64" Margin="0,2,0,0" Style="{StaticResource Hint}" Text="{Binding Description}"
@@ -222,6 +243,11 @@
                 <TextBlock Grid.Column="1" Style="{StaticResource Cell}" Text="{Binding At}" ToolTip="{Binding AtExactly}" />
                 <TextBlock Grid.Column="2" Style="{StaticResource Cell}" Text="{Binding Who}" ToolTip="{Binding Account}" />
             </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Details}" Value="{x:Null}">
+                    <Setter TargetName="DetailsButton" Property="Visibility" Value="Hidden" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
     </Window.Resources>
 
@@ -292,6 +318,8 @@
                             <TextBlock Margin="0,4,0,0" FontSize="13" Style="{StaticResource Hint}" Text="{Binding UpdateMessage}" />
                         </StackPanel>
                         <Button VerticalAlignment="Bottom" Click="OnAdd" Content="_Add package" DockPanel.Dock="Right" Tag="&#xE710;" />
+                        <Button Margin="0,0,8,0" VerticalAlignment="Bottom" Click="OnAddSequence" Content="Add se_quence"
+                                DockPanel.Dock="Right" Tag="&#xE710;" />
                         <Button Margin="0,0,8,0" VerticalAlignment="Bottom" Click="OnCheckUpdates" Content="Check for _updates"
                                 DockPanel.Dock="Right" IsEnabled="{Binding CanCheckUpdates}" Tag="&#xE72C;" />
                     </DockPanel>
@@ -304,14 +332,25 @@
 
                         <Border Style="{StaticResource Card}">
                             <Grid>
-                                <ListBox x:Name="PackageList" Padding="8" AutomationProperties.Name="Packages"
-                                         ItemsSource="{Binding Packages}" SelectedItem="{Binding SelectedRow}" />
+                                <ListBox x:Name="ItemList" Padding="8" AutomationProperties.Name="Packages and sequences"
+                                         IsSynchronizedWithCurrentItem="False" ItemsSource="{Binding Source={StaticResource GroupedItems}}"
+                                         SelectedItem="{Binding SelectedRow}">
+                                    <ListBox.GroupStyle>
+                                        <GroupStyle>
+                                            <GroupStyle.HeaderTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Margin="11,8,0,6" Style="{StaticResource ColumnHeader}" Text="{Binding Name}" />
+                                                </DataTemplate>
+                                            </GroupStyle.HeaderTemplate>
+                                        </GroupStyle>
+                                    </ListBox.GroupStyle>
+                                </ListBox>
                                 <Button Margin="12" Click="OnAdd">
                                     <Button.Style>
                                         <Style BasedOn="{StaticResource EmptyButton}" TargetType="Button">
                                             <Setter Property="Visibility" Value="Collapsed" />
                                             <Style.Triggers>
-                                                <DataTrigger Binding="{Binding Packages.Count}" Value="0">
+                                                <DataTrigger Binding="{Binding Items.Count}" Value="0">
                                                     <Setter Property="Visibility" Value="Visible" />
                                                 </DataTrigger>
                                             </Style.Triggers>
@@ -335,16 +374,16 @@
                                 <StackPanel>
                                     <!-- Fixed height, so nothing below moves when another package is chosen. -->
                                     <DockPanel Height="40" LastChildFill="True">
-                                        <StackPanel DockPanel.Dock="Right" IsEnabled="{Binding HasPackage}" Orientation="Horizontal">
+                                        <StackPanel DockPanel.Dock="Right" IsEnabled="{Binding HasSelection}" Orientation="Horizontal">
                                             <Button Margin="0,0,4,0" Click="OnUpdate" Content="Upda_te…" Style="{StaticResource SoftButton}"
                                                     Visibility="{Binding SelectedRow.HasUpdate, Converter={StaticResource VisibleIfTrue}, FallbackValue=Collapsed}" />
-                                            <Button AutomationProperties.Name="Edit package" Click="OnEdit" Content="&#xE70F;"
-                                                    Style="{StaticResource IconButton}" ToolTip="Edit package" />
-                                            <Button Margin="0,0,-8,0" AutomationProperties.Name="Remove package" Click="OnRemove"
-                                                    Content="&#xE74D;" Style="{StaticResource IconButton}" ToolTip="Remove package" />
+                                            <Button AutomationProperties.Name="Edit" Click="OnEdit" Content="&#xE70F;"
+                                                    Style="{StaticResource IconButton}" ToolTip="Edit" />
+                                            <Button Margin="0,0,-8,0" AutomationProperties.Name="Remove" Click="OnRemove"
+                                                    Content="&#xE74D;" Style="{StaticResource IconButton}" ToolTip="Remove" />
                                         </StackPanel>
                                         <TextBlock Margin="0,0,16,0" VerticalAlignment="Center" FontSize="18" Style="{StaticResource Heading}"
-                                                   Text="{Binding SelectedRow.Package.Name, FallbackValue='No package chosen'}"
+                                                   Text="{Binding SelectedRow.Name, FallbackValue='Nothing chosen'}"
                                                    TextTrimming="CharacterEllipsis" />
                                     </DockPanel>
                                     <Label Margin="0,12,0,6" Content="_Computers" Style="{StaticResource FieldLabel}"
@@ -448,7 +487,7 @@
                                             <ColumnDefinition Width="140" />
                                             <ColumnDefinition Width="144" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Style="{StaticResource ColumnHeader}" Text="Package" />
+                                        <TextBlock Style="{StaticResource ColumnHeader}" Text="Name" />
                                         <TextBlock Grid.Column="1" Style="{StaticResource ColumnHeader}" Text="Starts" />
                                         <TextBlock Grid.Column="2" Style="{StaticResource ColumnHeader}" Text="Status" />
                                         <TextBlock Grid.Column="3" Style="{StaticResource ColumnHeader}" Text="Created by" />
@@ -492,7 +531,7 @@
                                             <ColumnDefinition Width="160" />
                                             <ColumnDefinition Width="166" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="1" Style="{StaticResource ColumnHeader}" Text="Package" />
+                                        <TextBlock Grid.Column="1" Style="{StaticResource ColumnHeader}" Text="Name" />
                                         <TextBlock Grid.Column="2" Style="{StaticResource ColumnHeader}" Text="Computer" />
                                         <TextBlock Grid.Column="3" Style="{StaticResource ColumnHeader}" Text="Started" />
                                         <TextBlock Grid.Column="4" Style="{StaticResource ColumnHeader}" Text="Started by" />
@@ -522,7 +561,7 @@
                 <DockPanel>
                     <StackPanel Margin="0,0,0,20" DockPanel.Dock="Top">
                         <TextBlock Style="{StaticResource PageTitle}" Text="Changes" />
-                        <TextBlock Margin="0,4,0,0" FontSize="13" Style="{StaticResource Hint}" Text="Who changed packages and schedules on this server." />
+                        <TextBlock Margin="0,4,0,0" FontSize="13" Style="{StaticResource Hint}" Text="Who changed packages, sequences, schedules, and settings on this server." />
                     </StackPanel>
                     <Border Style="{StaticResource Card}">
                         <Grid>
@@ -532,14 +571,14 @@
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition />
                                             <ColumnDefinition Width="160" />
-                                            <ColumnDefinition Width="110" />
+                                            <ColumnDefinition Width="182" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Style="{StaticResource ColumnHeader}" Text="Change" />
                                         <TextBlock Grid.Column="1" Style="{StaticResource ColumnHeader}" Text="When" />
                                         <TextBlock Grid.Column="2" Style="{StaticResource ColumnHeader}" Text="Who" />
                                     </Grid>
                                 </Border>
-                                <ListBox x:Name="ChangeList" AutomationProperties.Name="Changes to packages and schedules"
+                                <ListBox x:Name="ChangeList" AutomationProperties.Name="Changes"
                                          ItemContainerStyle="{StaticResource TableRow}" ItemsSource="{Binding Changes}" />
                             </DockPanel>
                             <TextBlock Text="No changes yet.">
@@ -610,11 +649,11 @@
                                 </DockPanel>
                                 <Border Style="{StaticResource SettingLine}" />
                                 <DockPanel Style="{StaticResource SettingRow}">
-                                    <ComboBox x:Name="TimeoutList" AutomationProperties.Name="Installer time limit" ItemsSource="{Binding TimeoutChoices}"
+                                    <ComboBox x:Name="TimeoutList" AutomationProperties.Name="Time limit" ItemsSource="{Binding TimeoutChoices}"
                                               SelectedValue="{Binding Options.TimeoutMinutes, Mode=OneWay}" Style="{StaticResource SettingList}" />
                                     <StackPanel Style="{StaticResource SettingText}">
-                                        <TextBlock FontWeight="SemiBold" Text="Installer time limit" />
-                                        <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="How long to wait for an installer to finish. It isn't stopped, but its result will be unknown." />
+                                        <TextBlock FontWeight="SemiBold" Text="Time limit" />
+                                        <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="How long each installer or script can take. Scripts are then stopped. Installers aren't, but their result will be unknown." />
                                     </StackPanel>
                                 </DockPanel>
                                 <Border Style="{StaticResource SettingLine}" />

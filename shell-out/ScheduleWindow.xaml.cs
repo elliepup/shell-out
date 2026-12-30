@@ -3,22 +3,22 @@ using ShellOut.Core;
 
 namespace shell_out;
 
-/// <summary>Chooses when to deploy a package. The schedule has been saved if the dialog returns true.</summary>
+/// <summary>Chooses when to deploy a package or sequence. The schedule has been saved if the dialog returns true.</summary>
 public partial class ScheduleWindow : AppWindow
 {
     private readonly ServerClient _server;
-    private readonly Package _package;
+    private readonly ItemRow _item;
     private readonly string[] _computers;
     private readonly bool _force;
 
     private sealed record RetryChoice(string Text, int Minutes);
 
-    public ScheduleWindow(Package package, string[] computers, bool force, ServerClient server)
+    public ScheduleWindow(ItemRow item, string[] computers, bool force, ServerClient server)
     {
         InitializeComponent();
-        (_package, _computers, _force, _server) = (package, computers, force, server);
-        Title = $"Deploy {package.Name} to {(computers.Length == 1 ? "1 PC" : $"{computers.Length} PCs")}";
-        ComputersText.Text = string.Join(", ", computers) + (force ? "\nReinstalls it on PCs that already have it." : "");
+        (_item, _computers, _force, _server) = (item, computers, force, server);
+        Title = $"Deploy {item.Name} to {(computers.Length == 1 ? "1 PC" : $"{computers.Length} PCs")}";
+        ComputersText.Text = string.Join(", ", computers) + (force ? "\nReinstalls packages on PCs that already have them." : "");
         RetryList.ItemsSource = new RetryChoice[]
         {
             new("Skip it", 0), new("Keep trying for 1 hour", 60), new("Keep trying for 4 hours", 240),
@@ -73,7 +73,7 @@ public partial class ScheduleWindow : AppWindow
         SaveButton.IsEnabled = false;
         try
         {
-            await _server.AddScheduleAsync(new(_package.Id, _computers, _force, new DateTimeOffset(start), retry.Minutes));
+            await _server.AddScheduleAsync(new(_item.Id, _computers, _force, new DateTimeOffset(start), retry.Minutes, _item.ItemKind));
             if (IsVisible) DialogResult = true;
         }
         catch (ServerException ex)

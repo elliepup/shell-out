@@ -8,11 +8,14 @@ public delegate Task<DeployResult> DeployFunction(DeployRequest request, IProgre
 /// <summary>Either progress on one PC or its final result.</summary>
 public sealed record TargetUpdate(string Computer, DeployProgress? Progress = null, DeployResult? Result = null);
 
-/// <summary>Deploys a package to several PCs, a few at a time, and records each in the history.</summary>
+/// <summary>Deploys a package or sequence to several PCs, a few at a time, and records each in the history.</summary>
 /// <param name="deploy">Replaces the real deployment in tests.</param>
-/// <param name="logFolder">Where to save install logs.</param>
-public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, string? logFolder = null)
+/// <param name="logFolder">Where to save logs.</param>
+/// <param name="runScript">Replaces really running scripts in tests.</param>
+public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, string? logFolder = null, ScriptFunction? runScript = null)
 {
+    private readonly ScriptFunction _runScript = runScript ?? Deployer.RunScriptAsync;
+    private readonly string _logFolder = logFolder ?? DataFolder.ForCurrentUser.Logs;
     private readonly DeployFunction _deploy = deploy ?? Deployer.DeployAsync;
     private readonly Slots _slots = new(store.GetOptions().MaxParallel);
     private volatile ServerOptions _options = store.GetOptions();
@@ -35,8 +38,33 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, st
 
     /// <summary>Reports one result per PC. One PC failing or being cancelled doesn't throw.</summary>
     /// <param name="startedBy">The account to record in the history.</param>
-    public async Task RunAsync(Package package, IEnumerable<string> computers, IProgress<TargetUpdate> updates,
+    public Task RunAsync(Package package, IEnumerable<string> computers, IProgress<TargetUpdate> updates,
+        bool force = false, CancellationToken cancel = default, string startedBy = "") =>
+        RunAllAsync(computers, updates, cancel, computer => (
+            store.StartDeployment(package, computer, startedBy),
+            _ => GetResultAsync(package, computer, new Relay(computer, updates), force, cancel)));
+
+    /// <summary>Runs a sequence on each PC. Packages in it are used as they are now, even if someone edits them meanwhile.</summary>
+    public Task RunAsync(Sequence sequence, IEnumerable<string> computers, IProgress<TargetUpdate> updates,
         bool force = false, CancellationToken cancel = default, string startedBy = "")
+    {
+        var packages = store.GetPackages().ToDictionary(p => p.Id);
+        return RunAllAsync(computers, updates, cancel, computer => (
+            store.StartDeployment(sequence, computer, startedBy),
+            async id =>
+            {
+                var run = new SequenceRun(sequence, packages, computer,
+                    (package, progress, token) => GetResultAsync(package, computer, progress, force, token),
+                    _runScript, TimeSpan.FromMinutes(_options.TimeoutMinutes), new Relay(computer, updates));
+                // Saved as it goes, so the history shows how far it got if the server stops.
+                var result = await run.RunAsync(step => TrySaveProgress(id, step), cancel);
+                return result with { LogPath = TrySaveLog(sequence.Name, computer, run.Log) };
+            }));
+    }
+
+    /// <param name="start">Records the start of one PC, and returns its history ID and the work to do.</param>
+    private async Task RunAllAsync(IEnumerable<string> computers, IProgress<TargetUpdate> updates, CancellationToken cancel,
+        Func<string, (long Id, Func<long, Task<DeployResult>> Work)> start)
     {
         await Task.WhenAll(computers.Select(computer => Task.Run(async () =>
         {
@@ -46,7 +74,8 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, st
                 await _slots.WaitAsync(cancel);
                 try
                 {
-                    result = await DeployOneAsync(package, computer, updates, force, startedBy, cancel);
+                    cancel.ThrowIfCancellationRequested();
+                    result = await DeployOneAsync(start(computer));
                 }
                 finally
                 {
@@ -65,15 +94,20 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, st
         }, CancellationToken.None)));
     }
 
-    private async Task<DeployResult> DeployOneAsync(Package package, string computer,
-        IProgress<TargetUpdate> updates, bool force, string startedBy, CancellationToken cancel)
+    private async Task<DeployResult> DeployOneAsync((long Id, Func<long, Task<DeployResult>> Work) deployment)
     {
-        cancel.ThrowIfCancellationRequested();
-        var id = store.StartDeployment(package, computer, startedBy);
-        var result = await GetResultAsync(package, computer, updates, force, cancel);
+        DeployResult result;
         try
         {
-            store.FinishDeployment(id, result);
+            result = await deployment.Work(deployment.Id);
+        }
+        catch (Exception ex)
+        {
+            result = new(DeploymentStatus.Failed, ex.Message);
+        }
+        try
+        {
+            store.FinishDeployment(deployment.Id, result);
             return result;
         }
         catch (SqliteException ex)
@@ -82,8 +116,36 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, st
         }
     }
 
+    private void TrySaveProgress(long id, string step)
+    {
+        try
+        {
+            store.SetDeploymentProgress(id, step);
+        }
+        catch (SqliteException)
+        {
+            // Not worth stopping halfway for.
+        }
+    }
+
+    private string? TrySaveLog(string name, string computer, string text)
+    {
+        try
+        {
+            Directory.CreateDirectory(_logFolder);
+            var file = string.Concat($"{DateTime.Now:yyyy-MM-dd_HHmmss}_{computer}_{name}".Split(Path.GetInvalidFileNameChars()));
+            var path = Path.Combine(_logFolder, $"{file[..Math.Min(file.Length, 150)].Trim()}.log");
+            File.WriteAllText(path, text);
+            return path;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     private async Task<DeployResult> GetResultAsync(Package package, string computer,
-        IProgress<TargetUpdate> updates, bool force, CancellationToken cancel)
+        IProgress<DeployProgress> progress, bool force, CancellationToken cancel)
     {
         try
         {
@@ -94,9 +156,9 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, st
                 Checks = package.Checks,
                 Force = force,
                 Timeout = TimeSpan.FromMinutes(_options.TimeoutMinutes),
-                LogFolder = logFolder ?? DataFolder.ForCurrentUser.Logs
+                LogFolder = _logFolder
             };
-            return await _deploy(request, new Relay(computer, updates), cancel);
+            return await _deploy(request, progress, cancel);
         }
         catch (OperationCanceledException)
         {

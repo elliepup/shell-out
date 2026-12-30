@@ -11,7 +11,7 @@ public sealed class Updates(Store store, WingetCatalog catalog, InstallerDownloa
     private long _revision = DateTime.UtcNow.Ticks;
     private int _isChecking;
 
-    /// <summary>Changes whenever a package, its update status, or the server's options might have.</summary>
+    /// <summary>Changes whenever a package, its update status, a sequence, or the server's options might have.</summary>
     public long Revision => Interlocked.Read(ref _revision);
     public bool IsChecking => _isChecking != 0;
     public string? Error { get; private set; }
@@ -37,8 +37,8 @@ public sealed class Updates(Store store, WingetCatalog catalog, InstallerDownloa
         Interlocked.Increment(ref _revision);
     }
 
-    /// <summary>Call after saving the server's options, so every app shows them.</summary>
-    public void OptionsChanged() => Interlocked.Increment(ref _revision);
+    /// <summary>Call after saving a sequence or the server's options, so every app shows them.</summary>
+    public void Changed() => Interlocked.Increment(ref _revision);
 
     /// <summary>Does nothing if a check is already running.</summary>
     public async Task CheckAsync(CancellationToken cancel)

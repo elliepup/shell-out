@@ -195,10 +195,7 @@ public static partial class Deployer
     private static async Task CopyRunnerAsync(DeployRequest request, MsiInfo? msi, string jobName, string folder,
         CancellationToken cancel)
     {
-        await using (var runner = typeof(Deployer).Assembly.GetManifestResourceStream(RunnerName)!)
-        await using (var target = File.Create(Path.Combine(folder, RunnerName)))
-            await runner.CopyToAsync(target, cancel);
-
+        await CopyRunnerAsync(folder, cancel);
         var job = new Job
         {
             ServiceName = jobName,
@@ -214,6 +211,13 @@ public static partial class Deployer
         // Created up front because Windows briefly caches "file not found" on network shares.
         await File.WriteAllTextAsync(Path.Combine(folder, "check-output.json"), "", cancel);
         await File.WriteAllTextAsync(Path.Combine(folder, "install-output.json"), "", cancel);
+    }
+
+    internal static async Task CopyRunnerAsync(string folder, CancellationToken cancel)
+    {
+        await using var runner = typeof(Deployer).Assembly.GetManifestResourceStream(RunnerName)!;
+        await using var target = File.Create(Path.Combine(folder, RunnerName));
+        await runner.CopyToAsync(target, cancel);
     }
 
     private static async Task CopyInstallerAsync(string installerPath, string folder, IProgress<DeployProgress>? progress,

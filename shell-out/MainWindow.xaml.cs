@@ -79,10 +79,14 @@ public partial class MainWindow : AppWindow
 
     private async void OnUpdate(object sender, RoutedEventArgs e)
     {
-        if (_model.SelectedPackage is not { } package) return;
+        if (_model.SelectedRow is not PackageRow { Package: var package }) return;
         var dialog = new UpdateWindow(package, _model.Server) { Owner = this };
         if (dialog.ShowDialog() == true)
-            await TryAsync(async () => await _model.ShowSavedAsync(await _model.Server.SavePackageAsync(dialog.Package)));
+            await TryAsync(async () =>
+            {
+                await _model.Server.SavePackageAsync(dialog.Package);
+                await _model.ShowSavedAsync(ItemKind.Package, package.Id);
+            });
     }
 
     private async void OnDeploy(object sender, RoutedEventArgs e) => await TryAsync(_model.DeployAsync);
@@ -90,7 +94,7 @@ public partial class MainWindow : AppWindow
     private async void OnSchedule(object sender, RoutedEventArgs e)
     {
         if (!_model.CanSchedule) return;
-        var dialog = new ScheduleWindow(_model.SelectedPackage!, BatchDeployer.ParseComputers(_model.Computers), _model.Force,
+        var dialog = new ScheduleWindow(_model.SelectedRow!, BatchDeployer.ParseComputers(_model.Computers), _model.Force,
             _model.Server) { Owner = this };
         if (dialog.ShowDialog() != true) return;
         await _model.RefreshAsync();
@@ -104,8 +108,8 @@ public partial class MainWindow : AppWindow
         {
             ScheduleState.Ended => true, // Nothing to lose.
             ScheduleState.Running => MessageWindow.Ask(this, "Cancel this deployment?",
-                $"{schedule.PackageName} is being deployed now.", "Cancel deployment"),
-            _ => MessageWindow.Ask(this, "Remove this schedule?", $"{schedule.PackageName} won't be deployed.", "Remove")
+                $"{schedule.Name} is being deployed now.", "Cancel deployment"),
+            _ => MessageWindow.Ask(this, "Remove this schedule?", $"{schedule.Name} won't be deployed.", "Remove")
         };
         if (goAhead)
             await TryAsync(() => _model.RemoveScheduleAsync(schedule));
@@ -119,21 +123,38 @@ public partial class MainWindow : AppWindow
 
     private async void OnEdit(object sender, RoutedEventArgs e)
     {
-        if (_model.SelectedPackage is { } package) await EditPackageAsync(package, null);
+        if (_model.SelectedRow is PackageRow { Package: var package }) await EditPackageAsync(package, null);
+        else if (_model.SelectedRow is SequenceRow { Sequence: var sequence }) await EditSequenceAsync(sequence);
+    }
+
+    private async void OnAddSequence(object sender, RoutedEventArgs e) => await EditSequenceAsync(new(0, "", []));
+
+    private async Task EditSequenceAsync(Sequence sequence)
+    {
+        var dialog = new SequenceWindow(sequence, _model.Items.OfType<PackageRow>().Select(r => r.Package), _model.Server) { Owner = this };
+        if (dialog.ShowDialog() == true) await _model.ShowSavedAsync(ItemKind.Sequence, dialog.Sequence.Id);
+    }
+
+    private void OnShowChange(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is ChangeRow { Details: { } details } change)
+            new LogWindow($"{change.Account}, {change.AtExactly}", details) { Owner = this, Title = change.Subject }.Show();
     }
 
     /// <param name="newInstaller">An installer on this PC to start with.</param>
     private async Task EditPackageAsync(Package package, string? newInstaller)
     {
         var dialog = new PackageWindow(package, _model.Server, newInstaller) { Owner = this };
-        if (dialog.ShowDialog() == true) await _model.ShowSavedAsync(dialog.Package);
+        if (dialog.ShowDialog() == true) await _model.ShowSavedAsync(ItemKind.Package, dialog.Package.Id);
     }
 
     private async void OnRemove(object sender, RoutedEventArgs e)
     {
-        if (_model.SelectedPackage is not { } package) return;
-        if (MessageWindow.Ask(this, $"Remove {package.Name}?", "Its installer file and deployment history will be kept.", "Remove"))
-            await TryAsync(() => _model.DeletePackageAsync(package));
+        if (_model.SelectedRow is not { } item) return;
+        var kept = item is SequenceRow ? "Its deployment history will be kept, and its scripts will be listed on the Changes page."
+            : "Its installer file and deployment history will be kept.";
+        if (MessageWindow.Ask(this, $"Remove {item.Name}?", kept, "Remove"))
+            await TryAsync(() => _model.DeleteAsync(item));
     }
 
     private async Task TryAsync(Func<Task> action)

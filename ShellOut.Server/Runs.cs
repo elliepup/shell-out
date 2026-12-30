@@ -35,24 +35,23 @@ public sealed class Runs(Store store, BatchDeployer deployer) : IHostedService
 
     private Run Begin(RunRequest request, string user)
     {
-        var package = FindPackage(request.PackageId);
+        var item = FindItem(request.Kind, request.ItemId);
         var computers = BatchDeployer.ParseComputers(string.Join('\n', request.Computers));
         if (computers.Length == 0) throw new ServerException("Enter at least one computer.");
-        var run = new Run(Interlocked.Increment(ref _lastId), package, computers, request.Force);
+        var run = new Run(Interlocked.Increment(ref _lastId), item, computers, request.Force);
         lock (_lock)
         {
             _runs.Add(run);
             if (_runs.Count > MaxRemembered && _runs.Find(r => r.IsFinished) is { } oldest) _runs.Remove(oldest);
         }
-        Begin(run, package, computers, user);
+        Begin(run, item, computers, user);
         return run;
     }
 
     public void Retry(long id, string user)
     {
         var run = Find(id);
-        var package = FindPackage(run.PackageId);
-        Begin(run, package, run.ResetFailed(), user);
+        Begin(run, FindItem(run.Item.Kind, run.Item.Id), run.ResetFailed(), user);
     }
 
     public void Cancel(long id) => Find(id).Cancel();
@@ -75,12 +74,14 @@ public sealed class Runs(Store store, BatchDeployer deployer) : IHostedService
         }
     }
 
-    private void Begin(Run run, Package package, string[] computers, string user)
+    private void Begin(Run run, Item item, string[] computers, string user)
     {
         Interlocked.Increment(ref _revision);
         run.Work = Task.Run(async () =>
         {
-            await deployer.RunAsync(package, computers, run, run.Force, run.Token, user);
+            await (item.Sequence is { } sequence
+                ? deployer.RunAsync(sequence, computers, run, run.Force, run.Token, user)
+                : deployer.RunAsync(item.Package!, computers, run, run.Force, run.Token, user));
             run.Finish();
             Interlocked.Increment(ref _revision);
         });
@@ -92,17 +93,27 @@ public sealed class Runs(Store store, BatchDeployer deployer) : IHostedService
             return _runs.Find(r => r.Id == id) ?? throw new ServerException("The server no longer has that deployment. See History.");
     }
 
-    private Package FindPackage(long id) =>
-        store.GetPackages().Find(p => p.Id == id) ?? throw new ServerException("That package was removed.");
+    /// <summary>Finds a package or sequence as it is now.</summary>
+    public Item FindItem(ItemKind kind, long id) => kind == ItemKind.Sequence
+        ? new(null, store.GetSequences().Find(s => s.Id == id) ?? throw new ServerException("That sequence was removed."))
+        : new(store.GetPackages().Find(p => p.Id == id) ?? throw new ServerException("That package was removed."), null);
 
-    private sealed class Run(long id, Package package, string[] computers, bool force) : IProgress<TargetUpdate>
+    /// <summary>Something to deploy. Exactly one of these is set.</summary>
+    public sealed record Item(Package? Package, Sequence? Sequence)
+    {
+        public ItemKind Kind => Sequence is null ? ItemKind.Package : ItemKind.Sequence;
+        public long Id => Sequence?.Id ?? Package!.Id;
+        public string Name => Sequence?.Name ?? Package!.Name;
+    }
+
+    private sealed class Run(long id, Item item, string[] computers, bool force) : IProgress<TargetUpdate>
     {
         private readonly Lock _lock = new();
         private readonly Target[] _targets = [.. computers.Select(c => new Target(c))];
         private CancellationTokenSource _cancel = new();
 
         public long Id => id;
-        public long PackageId => package.Id;
+        public Item Item => item;
         public bool Force => force;
         public bool IsFinished { get; private set; }
         public CancellationToken Token => _cancel.Token;
@@ -111,7 +122,7 @@ public sealed class Runs(Store store, BatchDeployer deployer) : IHostedService
         public RunState GetState()
         {
             lock (_lock)
-                return new(id, package.Name, IsFinished,
+                return new(id, item.Name, IsFinished,
                     [.. _targets.Select(t => new RunTarget(t.Computer, t.Progress, t.Installing.Elapsed.TotalSeconds, t.Result))]);
         }
 
@@ -122,7 +133,7 @@ public sealed class Runs(Store store, BatchDeployer deployer) : IHostedService
                 var target = _targets.First(t => t.Computer == update.Computer);
                 if (update.Progress is { } progress)
                 {
-                    if (progress.Stage == DeployStage.Install) target.Installing.Restart();
+                    if (progress.Stage is DeployStage.Install or DeployStage.Script or DeployStage.Wait) target.Installing.Restart();
                     else target.Installing.Reset();
                     target.Progress = progress;
                 }
