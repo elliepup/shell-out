@@ -7,12 +7,13 @@ namespace shell_out;
 /// <summary>Searches the winget catalog. <see cref="Selected"/> holds the choice if the dialog returns true.</summary>
 public partial class WingetWindow : Window
 {
-    private readonly WingetCatalog _catalog;
+    private readonly ServerClient _server;
+    private int _searches;
 
-    public WingetWindow(WingetCatalog catalog, string searchFor)
+    public WingetWindow(ServerClient server, string searchFor)
     {
         InitializeComponent();
-        _catalog = catalog;
+        _server = server;
         SearchBox.Text = searchFor;
         SearchBox.SelectAll();
     }
@@ -21,40 +22,34 @@ public partial class WingetWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
-        try
-        {
-            if (_catalog.DownloadedAt is null)
-            {
-                StatusText.Text = "Downloading the winget catalog…";
-                await _catalog.DownloadAsync();
-            }
-            Search();
-        }
-        catch (CatalogException ex)
-        {
-            StatusText.Text = ex.Message;
-        }
+        StatusText.Text = "Searching…"; // The first search can take a while, because the server downloads the catalog.
+        await SearchAsync();
     }
 
-    private void OnSearchChanged(object sender, TextChangedEventArgs e)
+    private async void OnSearchChanged(object sender, TextChangedEventArgs e)
     {
-        if (IsLoaded && _catalog.DownloadedAt is not null) Search();
+        if (IsLoaded) await SearchAsync();
     }
 
-    private void Search()
+    private async Task SearchAsync()
     {
+        var search = ++_searches;
+        WingetPackage[] results = [];
+        var status = "";
         try
         {
-            var results = _catalog.Search(SearchBox.Text);
-            ResultList.ItemsSource = results;
-            ResultList.SelectedIndex = 0;
-            StatusText.Text = SearchBox.Text.Trim() == "" ? "Type part of the app's name."
-                : results.Count == 0 ? "No matches. Try fewer words." : "";
+            results = await _server.SearchWingetAsync(SearchBox.Text);
+            status = SearchBox.Text.Trim() == "" ? "Type part of the app's name."
+                : results.Length == 0 ? "No matches. Try fewer words." : "";
         }
-        catch (CatalogException ex)
+        catch (ServerException ex)
         {
-            StatusText.Text = ex.Message;
+            status = ex.Message;
         }
+        if (search != _searches) return; // The text has changed since.
+        ResultList.ItemsSource = results;
+        ResultList.SelectedIndex = 0;
+        StatusText.Text = status;
     }
 
     private void OnSelect(object sender, RoutedEventArgs e)

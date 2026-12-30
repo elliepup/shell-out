@@ -1,0 +1,51 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace ShellOut.Core;
+
+/// <summary>What the app and server send each other.</summary>
+public static class ServerApi
+{
+    /// <summary>Raise this when a change would confuse an older app or server.</summary>
+    public const int Version = 1;
+    public const string PipeName = "ShellOut";
+
+    public static readonly JsonSerializerOptions Json = Configure(new(JsonSerializerDefaults.Web));
+
+    public static JsonSerializerOptions Configure(JsonSerializerOptions options)
+    {
+        options.Converters.Add(new JsonStringEnumConverter());
+        options.IgnoreReadOnlyProperties = true;
+        return options;
+    }
+}
+
+/// <summary>Asked for often, so it only says whether the longer lists have changed.</summary>
+/// <param name="Account">The Windows account that deployments use.</param>
+/// <param name="Run">The deployment that was asked for, or the latest one.</param>
+public sealed record ServerState(int ApiVersion, string Account, long PackagesRevision, long HistoryRevision,
+    DateTimeOffset? UpdatesCheckedAt, bool IsCheckingUpdates, string? UpdateError, RunState? Run);
+
+/// <param name="WebError">Why the package's web page couldn't be checked, if it couldn't.</param>
+public sealed record PackageState(Package Package, UpdateStatus Update, string? WebError);
+
+public sealed record RunRequest(long PackageId, string[] Computers, bool Force);
+
+/// <summary>A deployment of one package to some PCs.</summary>
+public sealed record RunState(long Id, string PackageName, bool IsFinished, RunTarget[] Targets);
+
+/// <param name="Progress">Null while waiting for its turn.</param>
+/// <param name="InstallSeconds">How long the installer has been running.</param>
+public sealed record RunTarget(string Computer, DeployProgress? Progress, double InstallSeconds, DeployResult? Result);
+
+/// <param name="CurrentInstaller">The package's installer now, to compare who signed it.</param>
+public sealed record DownloadRequest(AppRelease Release, AppInstaller Installer, string CurrentInstaller);
+
+/// <summary>Sent repeatedly during a download. The last one has a result or an error.</summary>
+public sealed record DownloadUpdate(double Fraction, DownloadResult? Result = null, string? Error = null);
+
+/// <param name="Path">Where the installer is on the server.</param>
+public sealed record DownloadResult(string Path, string? Signer, string? CurrentSigner, string? FileVersion);
+
+/// <summary>The server couldn't be reached or refused a request. The message is meant for the user.</summary>
+public sealed class ServerException(string message, Exception? inner = null) : Exception(message, inner);

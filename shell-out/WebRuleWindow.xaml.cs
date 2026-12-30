@@ -11,13 +11,13 @@ namespace shell_out;
 /// </summary>
 public partial class WebRuleWindow : Window
 {
-    private readonly WebChecker _checker;
+    private readonly ServerClient _server;
     private readonly CancellationTokenSource _cancel = new();
 
-    public WebRuleWindow(WebRule? rule, WebChecker checker)
+    public WebRuleWindow(WebRule? rule, ServerClient server)
     {
         InitializeComponent();
-        _checker = checker;
+        _server = server;
         (PageBox.Text, BeforeBox.Text, LinkBox.Text) = (rule?.PageUrl ?? "https://", rule?.TextBefore ?? "", rule?.Link ?? "");
         RemoveButton.Visibility = rule is null ? Visibility.Hidden : Visibility.Visible;
         PageBox.CaretIndex = PageBox.Text.Length;
@@ -43,12 +43,12 @@ public partial class WebRuleWindow : Window
         ShowResult("Reading the page…");
         try
         {
-            var result = await _checker.CheckAsync(rule, _cancel.Token);
+            var result = await _server.TestWebRuleAsync(rule, _cancel.Token);
             (Rule, Version) = (rule, result.Version);
             ShowResult($"Found version {result.Version}\nDownload: {result.DownloadUrl}");
             SaveButton.IsEnabled = true;
         }
-        catch (CatalogException ex)
+        catch (ServerException ex)
         {
             ShowResult(ex.Message);
         }

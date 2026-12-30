@@ -1,0 +1,235 @@
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text.Json;
+using Microsoft.AspNetCore.Connections.Features;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Logging.EventLog;
+using ShellOut.Core;
+
+namespace ShellOut.Server;
+
+/// <summary>
+/// The server itself. Apps connect over a named pipe, which Windows only opens for accounts we allow.
+/// Anyone allowed can run software as SYSTEM on every PC the server's account can manage.
+/// </summary>
+public static class ServerHost
+{
+    /// <param name="allowed">Accounts that can connect, besides administrators and the one running the server.</param>
+    /// <param name="deploy">Replaces the real deployment in tests.</param>
+    /// <param name="web">Replaces the internet in tests.</param>
+    public static WebApplication Build(DataFolder data, string pipeName, IEnumerable<SecurityIdentifier> allowed,
+        DeployFunction? deploy = null, HttpMessageHandler? web = null)
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
+        builder.Host.UseWindowsService(options => options.ServiceName = ServiceSetup.ServiceName);
+        builder.Services.Configure<EventLogSettings>(settings => settings.SourceName = ServiceSetup.ServiceName);
+        builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+        builder.WebHost.UseNamedPipes(options =>
+        {
+            options.CurrentUserOnly = false;
+            options.PipeSecurity = CreateSecurity(allowed);
+        });
+        builder.WebHost.ConfigureKestrel(options =>
+        {
+            options.ListenNamedPipe(pipeName);
+            // Installers can be large, and come from slow places.
+            options.Limits.MaxRequestBodySize = null;
+            options.Limits.MinRequestBodyDataRate = null;
+        });
+        builder.Services.ConfigureHttpJsonOptions(options => ServerApi.Configure(options.SerializerOptions));
+
+        var store = new Store(data.Database);
+        store.MarkInterrupted();
+        var catalog = new WingetCatalog(data.Catalog, web);
+        var downloader = new InstallerDownloader(catalog, web);
+        builder.Services.AddSingleton(new Runs(store, new BatchDeployer(store, deploy, data.Logs)));
+        builder.Services.AddHostedService(services => services.GetRequiredService<Runs>());
+        builder.Services.AddSingleton(services =>
+            new Updates(store, catalog, downloader, services.GetRequiredService<ILogger<Updates>>()));
+        builder.Services.AddHostedService(services => services.GetRequiredService<Updates>());
+
+        var app = builder.Build();
+        app.Use(ReportErrorsAsync);
+        Map(app, data, store, catalog, downloader);
+        return app;
+    }
+
+    private static void Map(WebApplication app, DataFolder data, Store store, WingetCatalog catalog, InstallerDownloader downloader)
+    {
+        var api = app.MapGroup("/api");
+        var runs = app.Services.GetRequiredService<Runs>();
+        var updates = app.Services.GetRequiredService<Updates>();
+        var stopping = app.Lifetime.ApplicationStopping;
+        var account = WindowsIdentity.GetCurrent().Name;
+
+        api.MapGet("/state", (long? run) => new ServerState(ServerApi.Version, account, updates.Revision, runs.Revision,
+            catalog.DownloadedAt, updates.IsChecking, updates.Error, runs.Get(run)));
+
+        api.MapGet("/packages", updates.GetPackages);
+        api.MapPost("/packages", (Package package) =>
+        {
+            var saved = store.SavePackage(Validate(package, catalog, account));
+            updates.PackageChanged(saved.Id);
+            return saved;
+        });
+        api.MapDelete("/packages/{id:long}", (long id) =>
+        {
+            store.DeletePackage(id);
+            updates.PackageChanged(id);
+            return Results.NoContent();
+        });
+        api.MapPost("/installers", async (string name, HttpRequest request, CancellationToken cancel) =>
+            Results.Json(await SaveUploadAsync(data, name, request.Body, cancel), ServerApi.Json));
+
+        api.MapGet("/history", () => store.GetHistory());
+        api.MapGet("/logs", async (string path, CancellationToken cancel) =>
+        {
+            var full = Path.GetFullPath(path);
+            // Don't let this read anything else the server's account can.
+            if (!full.StartsWith(Path.GetFullPath(data.Logs) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                || !File.Exists(full))
+                throw new ServerException("The server no longer has that log.");
+            return Results.Json(await File.ReadAllTextAsync(full, cancel), ServerApi.Json);
+        });
+
+        api.MapPost("/runs", (RunRequest request, HttpContext context) => runs.Start(request, GetUser(context)));
+        api.MapPost("/runs/{id:long}/retry", (long id, HttpContext context) =>
+        {
+            runs.Retry(id, GetUser(context));
+            return Results.NoContent();
+        });
+        api.MapPost("/runs/{id:long}/cancel", (long id) =>
+        {
+            runs.Cancel(id);
+            return Results.NoContent();
+        });
+
+        api.MapPost("/updates", () =>
+        {
+            _ = Task.Run(() => updates.CheckAsync(stopping));
+            return Results.NoContent();
+        });
+        api.MapGet("/winget", async (string? search, CancellationToken cancel) =>
+        {
+            if (catalog.DownloadedAt is null) await catalog.DownloadAsync(cancel);
+            return catalog.Search(search ?? "");
+        });
+        api.MapPost("/winget/match", (MsiInfo msi) => Results.Json(catalog.FindByMsi(msi), ServerApi.Json));
+        api.MapPost("/web", (WebRule rule, CancellationToken cancel) => downloader.Web.CheckAsync(rule, cancel));
+        api.MapPost("/releases", (Package package, CancellationToken cancel) => downloader.GetLatestAsync(package, cancel));
+        api.MapPost("/downloads", (DownloadRequest request, HttpContext context) =>
+            DownloadAsync(downloader, data, request, context));
+    }
+
+    private static Package Validate(Package package, WingetCatalog catalog, string account)
+    {
+        if (package.Name.Trim() == "") throw new ServerException("Enter a name.");
+        if (!InstallerType.IsSupported(package.InstallerPath)) throw new ServerException("Choose an MSI or EXE file.");
+        if (!Path.IsPathFullyQualified(package.InstallerPath) || !File.Exists(package.InstallerPath))
+            throw new ServerException(package.InstallerPath.StartsWith(@"\\")
+                ? $"The server can't read that installer. Give {account} access to the share, or copy the file to this PC and choose it there."
+                : "The server can't find that installer. Choose it again.");
+        if (package.Version == "")
+            package = package with { Version = InstallerType.ReadVersion(package.InstallerPath) ?? "" };
+        if (package.WingetId == "" || catalog.DownloadedAt is null) return package;
+        // Also corrects the ID's capitalization.
+        return catalog.Find(package.WingetId) is { } match
+            ? package with { WingetId = match.Id }
+            : throw new ServerException("Winget doesn't have an app with that ID. Use Find to look it up.");
+    }
+
+    private static async Task<string> SaveUploadAsync(DataFolder data, string name, Stream body, CancellationToken cancel)
+    {
+        if (name != Path.GetFileName(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || !InstallerType.IsSupported(name))
+            throw new ServerException("Choose an MSI or EXE file.");
+        var folder = Directory.CreateDirectory(Path.Combine(data.Packages, "Uploaded", Guid.NewGuid().ToString("N")));
+        var path = Path.Combine(folder.FullName, name);
+        try
+        {
+            await using (var file = File.Create(path)) await body.CopyToAsync(file, cancel);
+            return InstallerType.LooksLike(path, InstallerType.IsMsi(name))
+                ? path
+                : throw new ServerException("That file isn't a valid installer.");
+        }
+        catch
+        {
+            folder.Delete(recursive: true);
+            throw;
+        }
+    }
+
+    /// <summary>Sends progress as it goes, one line of JSON at a time. Closing the connection cancels the download.</summary>
+    private static async Task DownloadAsync(InstallerDownloader downloader, DataFolder data, DownloadRequest request, HttpContext context)
+    {
+        var cancel = context.RequestAborted;
+        var progress = new LatestValue();
+        var download = downloader.DownloadAsync(request.Release, request.Installer, data.Packages, progress, cancel);
+        while (await Task.WhenAny(download, Task.Delay(200, cancel)) != download)
+        {
+            cancel.ThrowIfCancellationRequested();
+            await SendAsync(new(progress.Value));
+        }
+        DownloadUpdate last;
+        try
+        {
+            var path = await download;
+            // Checking signatures reads the whole file, and the current one may be on a slow share.
+            last = new(1, await Task.Run(() => new DownloadResult(path, InstallerSignature.GetSigner(path),
+                InstallerSignature.GetSigner(request.CurrentInstaller), InstallerType.ReadVersion(path)), cancel));
+        }
+        catch (CatalogException ex)
+        {
+            last = new(0, Error: ex.Message);
+        }
+        await SendAsync(last);
+
+        async Task SendAsync(DownloadUpdate update)
+        {
+            await context.Response.WriteAsync(JsonSerializer.Serialize(update, ServerApi.Json) + "\n", cancel);
+            await context.Response.Body.FlushAsync(cancel);
+        }
+    }
+
+    private sealed class LatestValue : IProgress<double>
+    {
+        public double Value { get; private set; }
+        public void Report(double value) => Value = value;
+    }
+
+    private static async Task ReportErrorsAsync(HttpContext context, RequestDelegate next)
+    {
+        try
+        {
+            await next(context);
+        }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            // The app stopped waiting.
+        }
+        catch (Exception ex) when (!context.Response.HasStarted)
+        {
+            var isExpected = ex is ServerException or CatalogException;
+            if (!isExpected)
+                context.RequestServices.GetRequiredService<ILogger<Runs>>().LogError(ex, "{Path} failed", context.Request.Path);
+            context.Response.StatusCode = isExpected ? StatusCodes.Status400BadRequest : StatusCodes.Status500InternalServerError;
+            await context.Response.WriteAsync(isExpected ? ex.Message : $"The server had a problem: {ex.Message}");
+        }
+    }
+
+    /// <summary>The Windows account at the other end of the pipe.</summary>
+    private static string GetUser(HttpContext context) =>
+        PipeClient.GetUserName(context.Features.GetRequiredFeature<IConnectionNamedPipeFeature>().NamedPipe);
+
+    internal static PipeSecurity CreateSecurity(IEnumerable<SecurityIdentifier> allowed)
+    {
+        var security = new PipeSecurity();
+        // Pipes can normally be opened from other PCs too. That needs more protection than this, so block it.
+        security.AddAccessRule(new(new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
+            PipeAccessRights.FullControl, AccessControlType.Deny));
+        security.AddAccessRule(new(WindowsIdentity.GetCurrent().User!, PipeAccessRights.FullControl, AccessControlType.Allow));
+        foreach (var sid in allowed.Append(new(WellKnownSidType.BuiltinAdministratorsSid, null)))
+            security.AddAccessRule(new(sid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
+        return security;
+    }
+}

@@ -6,24 +6,22 @@ using ShellOut.Core;
 namespace shell_out;
 
 /// <summary>
-/// Downloads and verifies an installer, then waits for approval before using it.
+/// Has the server download and verify an installer, then waits for approval before using it.
 /// Works for updates, and for new packages that don't have an installer yet.
 /// <see cref="Package"/> holds the updated package if the dialog returns true.
 /// </summary>
 public partial class UpdateWindow : Window
 {
-    private readonly InstallerDownloader _downloader;
-    private readonly string _folder;
+    private readonly ServerClient _server;
     private readonly CancellationTokenSource _cancel = new();
     private AppRelease? _release;
     private string? _downloaded;
 
-    public UpdateWindow(Package package, InstallerDownloader downloader, string folder)
+    public UpdateWindow(Package package, ServerClient server)
     {
         InitializeComponent();
         Package = package;
-        _downloader = downloader;
-        _folder = folder;
+        _server = server;
         Title = $"{(IsNew ? "Get" : "Update")} {package.Name}";
         VersionText.Text = package.Name;
     }
@@ -39,7 +37,7 @@ public partial class UpdateWindow : Window
         ShowStatus("Getting the details…");
         try
         {
-            _release = await _downloader.GetLatestAsync(Package, _cancel.Token);
+            _release = await _server.GetLatestAsync(Package, _cancel.Token);
             VersionText.Text = IsNew
                 ? $"{Package.Name} {_release.Version}"
                 : $"{Package.Name}: {(Package.Version == "" ? "unknown version" : Package.Version)} to {_release.Version}";
@@ -49,7 +47,7 @@ public partial class UpdateWindow : Window
             InstallerList.ItemsSource = _release.Installers;
             InstallerList.SelectedItem = _release.FindClosest(Package);
         }
-        catch (CatalogException ex)
+        catch (ServerException ex)
         {
             ShowStatus(ex.Message);
         }
@@ -94,18 +92,15 @@ public partial class UpdateWindow : Window
         ShowStatus("Downloading…");
         try
         {
-            var path = await _downloader.DownloadAsync(release, installer, _folder,
-                new Progress<double>(value => Progress.Value = value), _cancel.Token);
-            // Checking signatures reads the whole file, and the current one may be on a slow share.
-            var (signer, oldSigner, fileVersion) = await Task.Run(() => (InstallerSignature.GetSigner(path),
-                InstallerSignature.GetSigner(Package.InstallerPath), InstallerType.ReadVersion(path)));
+            var (path, signer, oldSigner, fileVersion) = await _server.DownloadAsync(
+                new(release, installer, Package.InstallerPath), new Progress<double>(value => Progress.Value = value), _cancel.Token);
             _downloaded = path;
             ActionButton.Content = IsNew ? "_Use installer" : "_Update package";
             ShowStatus(installer.Sha256 is not null
                 ? $"Downloaded, and it matches the hash winget published. {DescribeSigner(signer, oldSigner)}"
                 : $"Downloaded. {DescribeSigner(signer, oldSigner)} {DescribeWebDownload(signer, release.Version, fileVersion)}");
         }
-        catch (CatalogException ex)
+        catch (ServerException ex)
         {
             ShowStatus(ex.Message);
         }

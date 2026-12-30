@@ -1,8 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
-using System.Windows.Threading;
 using ShellOut.Core;
 
 namespace shell_out;
@@ -26,7 +24,6 @@ public abstract class Observable : INotifyPropertyChanged
 /// <summary>One PC in the current deployment.</summary>
 public sealed class TargetRow(string computer) : Observable
 {
-    private readonly Stopwatch _installTime = new();
     private TargetState _state;
     private string _detail = "Waiting";
     private string? _logPath;
@@ -37,35 +34,20 @@ public sealed class TargetRow(string computer) : Observable
     public string? LogPath { get => _logPath; private set => Set(ref _logPath, value); }
     public bool IsFinished => State is not (TargetState.Waiting or TargetState.Running);
 
-    public void Show(DeployProgress progress)
+    public void Show(RunTarget target)
     {
-        State = TargetState.Running;
-        if (progress.Stage == DeployStage.Install) _installTime.Restart();
-        else _installTime.Reset();
-        Detail = progress.Stage switch
+        State = target.Result is { } result ? StateOf(result.Status)
+            : target.Progress is null ? TargetState.Waiting : TargetState.Running;
+        LogPath = target.Result?.LogPath;
+        Detail = target.Result?.Message ?? target.Progress?.Stage switch
         {
+            null => "Waiting",
             DeployStage.Connect => "Connecting",
             DeployStage.Check => "Checking",
-            DeployStage.Copy => $"Copying {progress.Fraction ?? 0:P0}",
-            DeployStage.Install => "Installing 0:00",
+            DeployStage.Copy => $"Copying {target.Progress.Fraction ?? 0:P0}",
+            DeployStage.Install => $@"Installing {TimeSpan.FromSeconds(target.InstallSeconds):m\:ss}",
             _ => "Cleaning up"
         };
-    }
-
-    public void Show(DeployResult result)
-    {
-        _installTime.Reset();
-        State = StateOf(result.Status);
-        Detail = result.Message;
-        LogPath = result.LogPath;
-    }
-
-    /// <summary>Clears the last result before trying again.</summary>
-    public void Reset() => (State, Detail, LogPath) = (TargetState.Waiting, "Waiting", null);
-
-    public void Tick()
-    {
-        if (_installTime.IsRunning) Detail = $@"Installing {_installTime.Elapsed:m\:ss}";
     }
 
     public static TargetState StateOf(DeploymentStatus status) => status switch
@@ -87,9 +69,8 @@ public sealed class PackageRow(Package package) : Observable
     public string Status { get => _status; private set => Set(ref _status, value); }
     public bool HasUpdate { get => _hasUpdate; private set => Set(ref _hasUpdate, value); }
 
-    /// <param name="hasCatalog">False if updates have never been checked.</param>
     /// <param name="webError">Why the package's web page couldn't be checked, if it couldn't.</param>
-    public void Show(UpdateStatus update, bool hasCatalog, string? webError)
+    public void Show(UpdateStatus update, string? webError)
     {
         var version = Package.Version == "" ? "Version unknown" : Package.Version;
         HasUpdate = update.State == UpdateState.Available;
@@ -100,7 +81,7 @@ public sealed class PackageRow(Package package) : Observable
             UpdateState.VersionUnknown => $"{version}, latest is {update.LatestVersion}",
             UpdateState.NotFound when Package.Web is not null && webError is null => $"{version}, page not checked yet",
             UpdateState.NotFound when Package.Web is not null => version,
-            UpdateState.NotFound when hasCatalog => $"{version}, not found in winget",
+            UpdateState.NotFound => $"{version}, not found in winget",
             _ => version
         };
         if (webError is not null) Status += $". {webError}";
@@ -113,6 +94,7 @@ public sealed class HistoryRow(HistoryEntry entry)
     public string Started { get; } = entry.StartedAt.LocalDateTime.ToString("g");
     public string PackageName { get; } = entry.PackageName;
     public string Computer { get; } = entry.Computer;
+    public string StartedBy { get; } = entry.StartedBy;
     public string? LogPath { get; } = entry.Result.LogPath;
     public string Message { get; } = entry.Result.Message;
 
@@ -127,40 +109,27 @@ public sealed class HistoryRow(HistoryEntry entry)
     };
 }
 
-public sealed class MainViewModel : Observable
+/// <summary>Shows what the server is doing and passes on requests. The server does all the work.</summary>
+public sealed class MainViewModel(ServerClient server) : Observable
 {
-    private readonly Store _store;
-    private readonly BatchDeployer _deployer;
-    private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(1) };
-    private CancellationTokenSource? _cancel;
-    private static readonly TimeSpan CheckInterval = TimeSpan.FromHours(6);
-    private readonly DispatcherTimer _updateClock = new() { Interval = TimeSpan.FromMinutes(15) };
-    private readonly Dictionary<long, string> _webErrors = [];
+    // One refresh at a time, so an older answer can't replace a newer one.
+    private readonly SemaphoreSlim _refreshing = new(1);
     private PackageRow? _selectedRow;
-    private Package? _lastPackage;
-    private string _computers = "", _summary = "", _updateMessage = "";
-    private bool _isRunning, _force, _isChecking;
+    private long? _runId;
+    private long _packagesRevision, _historyRevision;
+    private string _computers = "", _summary = "", _updateMessage = "", _connectionMessage = "Connecting…", _accountMessage = "";
+    private bool _isConnected, _isStarting, _isRunning, _force, _isChecking;
 
-    /// <param name="deploy">Replaces the real deployment in tests.</param>
-    public MainViewModel(Store store, WingetCatalog catalog, DeployFunction? deploy = null)
-    {
-        _store = store;
-        Catalog = catalog;
-        Downloader = new InstallerDownloader(catalog);
-        _deployer = new BatchDeployer(store, deploy);
-        _clock.Tick += (_, _) => { foreach (var target in Targets) target.Tick(); };
-        LoadPackages(selectId: null);
-        LoadHistory();
-        ShowUpdates();
-        _updateClock.Tick += async (_, _) => await CheckForUpdatesIfDueAsync();
-        _updateClock.Start();
-    }
-
-    public WingetCatalog Catalog { get; }
-    public InstallerDownloader Downloader { get; }
+    public ServerClient Server => server;
     public ObservableCollection<PackageRow> Packages { get; } = [];
     public ObservableCollection<TargetRow> Targets { get; } = [];
     public ObservableCollection<HistoryRow> History { get; } = [];
+
+    public bool IsConnected { get => _isConnected; private set => Set(ref _isConnected, value); }
+    public string ConnectionMessage { get => _connectionMessage; private set => Set(ref _connectionMessage, value); }
+
+    /// <summary>Which account deployments use, since that decides which PCs they can reach.</summary>
+    public string AccountMessage { get => _accountMessage; private set => Set(ref _accountMessage, value); }
 
     public PackageRow? SelectedRow
     {
@@ -187,10 +156,13 @@ public sealed class MainViewModel : Observable
     public bool IsRunning
     {
         get => _isRunning;
-        private set { Set(ref _isRunning, value); Notify(nameof(IsIdle)); Notify(nameof(CanDeploy)); Notify(nameof(CanRetry)); }
+        private set { Set(ref _isRunning, value); NotifyRunning(); }
     }
 
-    public bool IsIdle => !IsRunning;
+    /// <summary>Covers the moment before the server confirms, so a second click can't deploy twice.</summary>
+    private bool IsStarting { get => _isStarting; set { _isStarting = value; NotifyRunning(); } }
+
+    public bool IsIdle => !IsRunning && !IsStarting;
     public bool HasPackage => SelectedPackage is not null;
     public bool CanDeploy => IsIdle && HasPackage && BatchDeployer.ParseComputers(Computers).Length > 0;
 
@@ -205,159 +177,157 @@ public sealed class MainViewModel : Observable
         var count => $"_Deploy to {count} PCs"
     };
 
-    public void SavePackage(Package package)
+    /// <summary>Keeps the window up to date until cancelled.</summary>
+    public async Task WatchAsync(CancellationToken cancel)
     {
-        _webErrors.Remove(package.Id); // The page's rule may have been fixed.
-        LoadPackages(_store.SavePackage(package).Id);
-        ShowUpdates();
+        while (!cancel.IsCancellationRequested)
+        {
+            await RefreshAsync();
+            await Task.Delay(IsRunning ? 500 : 1500, cancel).ContinueWith(_ => { }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
     }
 
-    public void DeletePackage(Package package)
+    public async Task RefreshAsync()
     {
-        _store.DeletePackage(package.Id);
-        LoadPackages(selectId: null);
-        ShowUpdates();
-    }
-
-    public Task CheckForUpdatesIfDueAsync() =>
-        Catalog.DownloadedAt is { } last && DateTime.Now - last < CheckInterval
-            ? Task.CompletedTask
-            : CheckForUpdatesAsync();
-
-    public async Task CheckForUpdatesAsync()
-    {
-        if (!CanCheckUpdates) return;
-        CanCheckUpdates = false;
-        UpdateMessage = "Checking for updates…";
-        string? error = null;
+        await _refreshing.WaitAsync();
         try
         {
-            var pages = CheckWebPagesAsync();
-            try
+            var state = await server.GetStateAsync(_runId);
+            if (state.PackagesRevision != _packagesRevision)
             {
-                await Catalog.DownloadAsync();
+                ShowPackages(await server.GetPackagesAsync(), SelectedPackage?.Id);
+                _packagesRevision = state.PackagesRevision;
             }
-            catch (CatalogException ex)
+            ShowRun(state.Run);
+            if (state.HistoryRevision != _historyRevision && !IsRunning)
             {
-                error = ex.Message;
+                var history = await server.GetHistoryAsync();
+                History.Clear();
+                foreach (var entry in history) History.Add(new(entry));
+                _historyRevision = state.HistoryRevision;
             }
-            await pages;
-            LoadPackages(SelectedPackage?.Id);
-            ShowUpdates();
-            if (error is not null) UpdateMessage = error;
+            CanCheckUpdates = !state.IsCheckingUpdates;
+            UpdateMessage = state.IsCheckingUpdates ? "Checking for updates…"
+                : state.UpdateError ?? (state.UpdatesCheckedAt is { } checkedAt
+                    ? $"Checked {checkedAt.LocalDateTime:g}" : "Updates haven't been checked yet.");
+            AccountMessage = state.Account.EndsWith(@"\SYSTEM", StringComparison.OrdinalIgnoreCase)
+                ? "The server runs as Local System, which usually can't reach other PCs. To change that, open Services, "
+                  + "then Shell Out Server > Properties > Log On."
+                : $"The server deploys as {state.Account}.";
+            IsConnected = true;
+        }
+        catch (ServerException ex)
+        {
+            ConnectionMessage = ex.Message;
+            IsConnected = false;
         }
         finally
         {
-            CanCheckUpdates = true;
+            _refreshing.Release();
         }
     }
 
-    private Task CheckWebPagesAsync() => Task.WhenAll(Packages.Select(r => r.Package).Where(p => p.Web is not null)
-        .Select(async package =>
-        {
-            try
-            {
-                var result = await Downloader.Web.CheckAsync(package.Web!);
-                _store.SetWebVersion(package.Id, result.Version);
-                _webErrors.Remove(package.Id);
-            }
-            catch (CatalogException ex)
-            {
-                _webErrors[package.Id] = ex.Message;
-            }
-        }));
-
-    /// <summary>Compares each package with the catalog we already have.</summary>
-    public void ShowUpdates()
+    /// <summary>Call after the server saves a package, to show and select it.</summary>
+    public async Task ShowSavedAsync(Package package)
     {
-        try
-        {
-            var checkedAt = Catalog.DownloadedAt;
-            foreach (var row in Packages)
-            {
-                var id = row.Package.WingetId;
-                row.Show(UpdateStatus.Of(row.Package, id == "" ? null : Catalog.Find(id)?.LatestVersion),
-                    checkedAt is not null, _webErrors.GetValueOrDefault(row.Package.Id));
-            }
-            UpdateMessage = checkedAt is null ? "Updates haven't been checked yet." : $"Checked {checkedAt:g}";
-        }
-        catch (CatalogException ex)
-        {
-            UpdateMessage = ex.Message;
-        }
+        await RefreshAsync();
+        SelectedRow = Packages.FirstOrDefault(r => r.Package.Id == package.Id) ?? SelectedRow;
     }
 
-    public void LoadHistory()
+    public async Task DeletePackageAsync(Package package)
     {
-        History.Clear();
-        foreach (var entry in _store.GetHistory()) History.Add(new(entry));
+        await server.DeletePackageAsync(package.Id);
+        await RefreshAsync();
     }
 
-    public void Cancel() => _cancel?.Cancel();
+    public async Task CheckForUpdatesAsync()
+    {
+        await server.CheckForUpdatesAsync();
+        await RefreshAsync();
+    }
 
     public async Task DeployAsync()
     {
         if (!CanDeploy) return;
-        Targets.Clear();
-        foreach (var computer in BatchDeployer.ParseComputers(Computers)) Targets.Add(new(computer));
-        await RunAsync(SelectedPackage!, [.. Targets]);
+        await StartAsync(async () =>
+        {
+            var run = await server.StartRunAsync(new(SelectedPackage!.Id, BatchDeployer.ParseComputers(Computers), Force));
+            _runId = run.Id;
+        });
     }
 
     /// <summary>Tries the failed PCs again, using any changes made to the package since.</summary>
     public async Task RetryAsync()
     {
-        if (!CanRetry) return;
-        var package = Packages.FirstOrDefault(r => r.Package.Id == _lastPackage!.Id)?.Package ?? _lastPackage!;
-        await RunAsync(package, [.. Targets.Where(t => t.State == TargetState.Failure)]);
+        if (CanRetry && _runId is { } id) await StartAsync(() => server.RetryRunAsync(id));
     }
 
-    private async Task RunAsync(Package package, TargetRow[] targets)
+    public async Task CancelAsync()
     {
-        _lastPackage = package;
-        foreach (var target in targets) target.Reset();
-        var rows = targets.ToDictionary(t => t.Computer);
+        if (_runId is { } id) await server.CancelRunAsync(id);
+    }
 
-        IsRunning = true;
-        UpdateSummary(package);
-        _clock.Start();
-        using var cancel = _cancel = new CancellationTokenSource();
+    private async Task StartAsync(Func<Task> start)
+    {
+        IsStarting = true;
         try
         {
-            var updates = new Progress<TargetUpdate>(update =>
-            {
-                var row = rows[update.Computer];
-                if (update.Progress is not null) row.Show(update.Progress);
-                if (update.Result is null) return;
-                row.Show(update.Result);
-                UpdateSummary(package);
-            });
-            await _deployer.RunAsync(package, rows.Keys, updates, Force, cancel.Token);
+            await start();
+            await RefreshAsync();
         }
         finally
         {
-            _cancel = null;
-            _clock.Stop();
-            IsRunning = false;
-            LoadHistory();
+            IsStarting = false;
         }
     }
 
-    private void UpdateSummary(Package package)
+    private void NotifyRunning()
     {
+        Notify(nameof(IsIdle));
+        Notify(nameof(CanDeploy));
+        Notify(nameof(CanRetry));
+    }
+
+    private void ShowPackages(PackageState[] packages, long? selectId)
+    {
+        Packages.Clear();
+        foreach (var package in packages)
+        {
+            var row = new PackageRow(package.Package);
+            row.Show(package.Update, package.WebError);
+            Packages.Add(row);
+        }
+        SelectedRow = Packages.FirstOrDefault(r => r.Package.Id == selectId) ?? Packages.FirstOrDefault();
+    }
+
+    private void ShowRun(RunState? run)
+    {
+        if (run is null)
+        {
+            if (_runId is null) return;
+            // The server restarted, so it only has the results in its history.
+            _runId = null;
+            Targets.Clear();
+            Summary = "";
+            IsRunning = false;
+            return;
+        }
+        _runId = run.Id;
+        if (!Targets.Select(t => t.Computer).SequenceEqual(run.Targets.Select(t => t.Computer)))
+        {
+            Targets.Clear();
+            foreach (var target in run.Targets) Targets.Add(new(target.Computer));
+        }
+        foreach (var (row, target) in Targets.Zip(run.Targets)) row.Show(target);
+
         var finished = Targets.Count(t => t.IsFinished);
         var failed = Targets.Count(t => t.State == TargetState.Failure);
         var skipped = Targets.Count(t => t.State == TargetState.Skipped);
         var attention = Targets.Count(t => t.State == TargetState.Warning);
-        Summary = $"{package.Name}: {finished} of {Targets.Count} finished"
+        Summary = $"{run.PackageName}: {finished} of {Targets.Count} finished"
             + (failed > 0 ? $", {failed} failed" : "")
             + (skipped > 0 ? $", {skipped} skipped" : "")
             + (attention > 0 ? $", {attention} need{(attention == 1 ? "s" : "")} attention" : "");
-    }
-
-    private void LoadPackages(long? selectId)
-    {
-        Packages.Clear();
-        foreach (var package in _store.GetPackages()) Packages.Add(new(package));
-        SelectedRow = Packages.FirstOrDefault(r => r.Package.Id == selectId) ?? Packages.FirstOrDefault();
+        IsRunning = !run.IsFinished;
     }
 }

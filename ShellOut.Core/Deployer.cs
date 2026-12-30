@@ -69,7 +69,7 @@ public static partial class Deployer
                 Attempt(() => RemoteService.Start(computer, jobName, "install"), $"Couldn't start the installer on {computer}");
                 installerStarted = true;
                 var output = await WaitForInstallAsync(request, computer, jobName, folder, cancel);
-                result = DeployResult.FromInstaller(request, output, TrySaveLog(computer, request.InstallerPath, folder));
+                result = DeployResult.FromInstaller(request, output, TrySaveLog(request, computer, folder));
             }
             finished = true;
 
@@ -271,15 +271,13 @@ public static partial class Deployer
     }
 
     /// <returns>Null if there is no log, which is normal for EXE installers.</returns>
-    private static string? TrySaveLog(string computer, string installerPath, string folder)
+    private static string? TrySaveLog(DeployRequest request, string computer, string folder)
     {
         try
         {
-            var logs = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShellOut", "Logs");
-            Directory.CreateDirectory(logs);
-            var path = Path.Combine(logs,
-                $"{DateTime.Now:yyyy-MM-dd_HHmmss}_{computer}_{Path.GetFileNameWithoutExtension(installerPath)}.log");
+            Directory.CreateDirectory(request.LogFolder);
+            var path = Path.Combine(request.LogFolder,
+                $"{DateTime.Now:yyyy-MM-dd_HHmmss}_{computer}_{Path.GetFileNameWithoutExtension(request.InstallerPath)}.log");
             File.Copy(Path.Combine(folder, "install.log"), path);
             return path;
         }
@@ -344,7 +342,8 @@ public static partial class Deployer
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or Win32Exception { NativeErrorCode: 5 })
         {
-            throw new DeployException($"{failure}: access denied. Your account needs local admin rights on that PC.", ex);
+            throw new DeployException($"{failure}: access denied. "
+                + $@"{Environment.UserDomainName}\{Environment.UserName} needs local admin rights on that PC.", ex);
         }
         catch (Exception ex) when (ex is IOException or Win32Exception)
         {

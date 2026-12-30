@@ -14,6 +14,8 @@ public sealed record DeployRequest(string Computer, string InstallerPath)
     /// <summary>Install even if the PC already has this version or a newer one.</summary>
     public bool Force { get; init; }
     public TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(30);
+    /// <summary>Where to save the installer's log.</summary>
+    public string LogFolder { get; init; } = DataFolder.ForCurrentUser.Logs;
 }
 
 // Saved in the database by name, so don't rename these.

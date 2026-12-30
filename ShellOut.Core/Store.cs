@@ -19,8 +19,9 @@ public sealed record Package(long Id, string Name, string InstallerPath, string 
     public IReadOnlyList<Check> Checks { get; init; } = [];
 }
 
+/// <param name="StartedBy">The Windows account that asked for it, or blank for older entries.</param>
 public sealed record HistoryEntry(string PackageName, string Computer, DateTimeOffset StartedAt,
-    DateTimeOffset? FinishedAt, DeployResult Result);
+    DateTimeOffset? FinishedAt, DeployResult Result, string StartedBy);
 
 /// <summary>Saves packages and deployment history in a SQLite file. Safe to use from several threads.</summary>
 public sealed class Store
@@ -33,13 +34,6 @@ public sealed class Store
         Converters = { new JsonStringEnumConverter() },
         IgnoreReadOnlyProperties = true
     };
-
-    /// <summary>
-    /// Kept in the user's own profile because packages run as SYSTEM on other PCs,
-    /// so other users of this PC must not be able to edit them.
-    /// </summary>
-    public static string DefaultPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShellOut", "shellout.db");
 
     public Store(string path)
     {
@@ -65,20 +59,21 @@ public sealed class Store
                 log_path TEXT);
             """);
         // Columns added since the first version.
-        AddPackageColumn("checks", "[]");
-        AddPackageColumn("success_codes", "[]");
-        AddPackageColumn("version", "");
-        AddPackageColumn("winget_id", "");
-        AddPackageColumn("web_rule", "null");
-        AddPackageColumn("web_version", "");
+        AddColumn("packages", "checks", "[]");
+        AddColumn("packages", "success_codes", "[]");
+        AddColumn("packages", "version", "");
+        AddColumn("packages", "winget_id", "");
+        AddColumn("packages", "web_rule", "null");
+        AddColumn("packages", "web_version", "");
+        AddColumn("deployments", "started_by", "");
     }
 
     /// <summary>Adds a text column, if the database doesn't have it yet.</summary>
-    private void AddPackageColumn(string name, string defaultValue)
+    private void AddColumn(string table, string name, string defaultValue)
     {
-        if (Query("SELECT COUNT(*) FROM pragma_table_info('packages') WHERE name = $name",
+        if (Query($"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = $name",
                 r => r.GetInt64(0), ("$name", name))[0] == 0)
-            Execute($"ALTER TABLE packages ADD COLUMN {name} TEXT NOT NULL DEFAULT '{defaultValue}'");
+            Execute($"ALTER TABLE {table} ADD COLUMN {name} TEXT NOT NULL DEFAULT '{defaultValue}'");
     }
 
     public List<Package> GetPackages() => Query(
@@ -132,12 +127,13 @@ public sealed class Store
 
     /// <summary>Records the start, so there is still a trace if the app closes before the result.</summary>
     /// <returns>The ID to pass to <see cref="FinishDeployment"/>.</returns>
-    public long StartDeployment(Package package, string computer) => Query("""
-        INSERT INTO deployments (package_name, msi_path, arguments, computer, started_at, status, message)
-        VALUES ($name, $msi, $args, $computer, $now, $status, '') RETURNING id
+    public long StartDeployment(Package package, string computer, string startedBy = "") => Query("""
+        INSERT INTO deployments (package_name, msi_path, arguments, computer, started_at, status, message, started_by)
+        VALUES ($name, $msi, $args, $computer, $now, $status, '', $by) RETURNING id
         """,
         r => r.GetInt64(0), ("$name", package.Name), ("$msi", package.InstallerPath), ("$args", package.Arguments),
-        ("$computer", computer), ("$now", Now()), ("$status", nameof(DeploymentStatus.Running)))[0];
+        ("$computer", computer), ("$now", Now()), ("$status", nameof(DeploymentStatus.Running)),
+        ("$by", startedBy))[0];
 
     public void FinishDeployment(long id, DeployResult result) => Execute("""
         UPDATE deployments SET finished_at = $now, status = $status, exit_code = $code,
@@ -148,14 +144,27 @@ public sealed class Store
 
     /// <summary>Newest first.</summary>
     public List<HistoryEntry> GetHistory(int limit = 500) => Query("""
-        SELECT package_name, computer, started_at, finished_at, status, message, exit_code, log_path
+        SELECT package_name, computer, started_at, finished_at, status, message, exit_code, log_path, started_by
         FROM deployments ORDER BY id DESC LIMIT $limit
         """,
         r => new HistoryEntry(r.GetString(0), r.GetString(1), r.GetDateTimeOffset(2),
             r.IsDBNull(3) ? null : r.GetDateTimeOffset(3),
             new DeployResult(Enum.Parse<DeploymentStatus>(r.GetString(4)), r.GetString(5),
-                r.IsDBNull(6) ? null : r.GetInt32(6), r.IsDBNull(7) ? null : r.GetString(7))),
+                r.IsDBNull(6) ? null : r.GetInt32(6), r.IsDBNull(7) ? null : r.GetString(7)), r.GetString(8)),
         ("$limit", limit));
+
+    /// <summary>Call when the server starts, because nothing can still be running then.</summary>
+    public void MarkInterrupted() => Execute("""
+        UPDATE deployments SET finished_at = $now, status = $unknown,
+            message = 'Shell Out stopped before this finished, so its result is unknown.' WHERE status = $running
+        """,
+        ("$now", Now()), ("$unknown", nameof(DeploymentStatus.Unknown)), ("$running", nameof(DeploymentStatus.Running)));
+
+    internal List<string> GetLogPaths() =>
+        Query("SELECT DISTINCT log_path FROM deployments WHERE log_path IS NOT NULL", r => r.GetString(0));
+
+    internal void ReplaceLogPath(string from, string to) =>
+        Execute("UPDATE deployments SET log_path = $to WHERE log_path = $from", ("$from", from), ("$to", to));
 
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
 

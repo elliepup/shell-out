@@ -1,4 +1,3 @@
-using System.IO;
 using System.Windows;
 using System.Windows.Input;
 
@@ -10,13 +9,12 @@ namespace shell_out;
 /// </summary>
 public partial class LogWindow : Window
 {
-    /// <exception cref="IOException">The log can't be read.</exception>
-    /// <exception cref="UnauthorizedAccessException">The log can't be read.</exception>
-    public LogWindow(string path)
+    /// <param name="path">Where the log is on the server.</param>
+    public LogWindow(string path, string text)
     {
         InitializeComponent();
         PathText.Text = path;
-        LogText.Text = File.ReadAllText(path);
+        LogText.Text = text;
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
         Loaded += (_, _) => ShowFailure();
     }

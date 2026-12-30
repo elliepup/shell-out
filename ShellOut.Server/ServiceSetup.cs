@@ -1,0 +1,218 @@
+using System.Diagnostics;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.ServiceProcess;
+using System.Text;
+using System.Text.Json;
+using ShellOut.Core;
+
+namespace ShellOut.Server;
+
+/// <param name="AllowedAccounts">Security IDs of accounts that can connect without being administrators.</param>
+public sealed record ServerSettings(string[] AllowedAccounts)
+{
+    public static ServerSettings Read(DataFolder data) => File.Exists(data.Settings)
+        ? JsonSerializer.Deserialize<ServerSettings>(File.ReadAllText(data.Settings), ServerApi.Json)!
+        : new([]);
+
+    public void Save(DataFolder data) => File.WriteAllText(data.Settings, JsonSerializer.Serialize(this, ServerApi.Json));
+
+    public ServerSettings Allow(SecurityIdentifier account) => new([.. AllowedAccounts.Union([account.Value])]);
+}
+
+/// <summary>A setup step failed. The message is meant for the user.</summary>
+public sealed class SetupException(string message) : Exception(message);
+
+/// <summary>Installs and removes the Windows service.</summary>
+public static class ServiceSetup
+{
+    public const string ServiceName = "ShellOutServer";
+    private const string DisplayName = "Shell Out Server";
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
+
+    private static string ProgramFolder =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), DisplayName);
+
+    /// <summary>Installs the service, or updates it if it's already installed. Settings and account are kept.</summary>
+    public static void Install(DataFolder importFrom)
+    {
+        RequireAdministrator();
+        var isUpdate = Exists();
+        if (isUpdate) Stop();
+        else CheckDataFolder(DataFolder.ForService.Root);
+
+        CopyProgram();
+        if (!isUpdate)
+            RunSc("create", ServiceName, "binPath=", $"\"{Path.Combine(ProgramFolder, "ShellOut.Server.exe")}\"",
+                "start=", "delayed-auto", "DisplayName=", DisplayName);
+        RunSc("description", ServiceName, "Deploys software to other PCs and checks for updates.");
+        RunSc("failure", ServiceName, "reset=", "86400", "actions=", "restart/10000/restart/60000/restart/60000");
+        // Gives the service its own identity, so its data stays private whichever account it runs as.
+        RunSc("sidtype", ServiceName, "unrestricted");
+
+        var data = DataFolder.ForService;
+        Secure(data.Root);
+        foreach (var message in data.ImportFrom(importFrom)) Console.WriteLine(message);
+        // Without this, an administrator would have to run the app elevated.
+        ServerSettings.Read(data).Allow(WindowsIdentity.GetCurrent().User!).Save(data);
+        if (!EventLog.SourceExists(ServiceName)) EventLog.CreateEventSource(ServiceName, "Application");
+
+        Start();
+        Console.WriteLine(isUpdate ? "Updated and started the Shell Out server." : "Installed and started the Shell Out server.");
+        if (GetAccount() == "LocalSystem")
+            Console.WriteLine("""
+
+                It runs as Local System for now, which usually can't deploy to other PCs. To change that, open
+                Services, then Shell Out Server > Properties > Log On, enter an account that has local admin rights
+                on those PCs, and restart the service.
+                """);
+    }
+
+    public static void Uninstall()
+    {
+        RequireAdministrator();
+        if (!Exists()) throw new SetupException("The Shell Out server isn't installed.");
+        Stop();
+        RunSc("delete", ServiceName);
+        Console.WriteLine($"Removed the service. Its packages and history are still in {DataFolder.ForService.Root},");
+        Console.WriteLine($"and its program files are in {ProgramFolder}. Delete those folders if you don't need them.");
+    }
+
+    public static void Allow(string account)
+    {
+        RequireAdministrator();
+        if (!Exists()) throw new SetupException("Install the Shell Out server first.");
+        SecurityIdentifier sid;
+        try
+        {
+            sid = (SecurityIdentifier)new NTAccount(account).Translate(typeof(SecurityIdentifier));
+        }
+        catch (IdentityNotMappedException)
+        {
+            throw new SetupException($"Couldn't find an account named {account}.");
+        }
+        ServerSettings.Read(DataFolder.ForService).Allow(sid).Save(DataFolder.ForService);
+        Console.WriteLine($"{account} can use the server once you restart the Shell Out Server service.");
+    }
+
+    /// <summary>Windows works these out from the service's name, so it's the same on every PC.</summary>
+    internal static SecurityIdentifier GetServiceSid(string serviceName)
+    {
+        var hash = SHA1.HashData(Encoding.Unicode.GetBytes(serviceName.ToUpperInvariant()));
+        return new($"S-1-5-80-{string.Join('-', Enumerable.Range(0, 5).Select(i => BitConverter.ToUInt32(hash, i * 4)))}");
+    }
+
+    internal static DirectorySecurity CreateFolderSecurity()
+    {
+        var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var security = new DirectorySecurity();
+        security.SetOwner(administrators);
+        // Drops the permissions ProgramData gives every user.
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        foreach (var (sid, rights) in new[]
+        {
+            (administrators, FileSystemRights.FullControl),
+            (new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl),
+            (GetServiceSid(ServiceName), FileSystemRights.Modify)
+        })
+            security.AddAccessRule(new(sid, rights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None, AccessControlType.Allow));
+        return security;
+    }
+
+    private static void Secure(string folder)
+    {
+        if (Directory.Exists(folder)) new DirectoryInfo(folder).SetAccessControl(CreateFolderSecurity());
+        else CreateFolderSecurity().CreateDirectory(folder);
+    }
+
+    /// <summary>Any user can create folders in ProgramData, so don't trust one that an administrator didn't make.</summary>
+    private static void CheckDataFolder(string folder)
+    {
+        if (!Directory.Exists(folder)) return;
+        var owner = new DirectoryInfo(folder).GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        if (owner is null || !(owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid)
+                               || owner.IsWellKnown(WellKnownSidType.LocalSystemSid)))
+            throw new SetupException($"{folder} already exists, but wasn't created by an administrator. "
+                + "Check what's in it, then move or delete it and try again.");
+    }
+
+    private static void CopyProgram()
+    {
+        var source = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+        if (source.Equals(ProgramFolder, StringComparison.OrdinalIgnoreCase)) return;
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        {
+            var target = Path.Combine(ProgramFolder, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            CopyWhenUnlocked(file, target);
+        }
+    }
+
+    /// <summary>A service counts as stopped slightly before Windows unlocks its files.</summary>
+    private static void CopyWhenUnlocked(string source, string target)
+    {
+        for (var tries = 0; ; tries++)
+        {
+            try
+            {
+                File.Copy(source, target, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && tries < 20)
+            {
+                Thread.Sleep(500);
+            }
+        }
+    }
+
+    private static bool Exists() => ServiceController.GetServices().Any(s => s.ServiceName == ServiceName);
+
+    private static string? GetAccount() => Microsoft.Win32.Registry.GetValue(
+        $@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\{ServiceName}", "ObjectName", null) as string;
+
+    private static void Stop()
+    {
+        using var service = new ServiceController(ServiceName);
+        if (service.Status == ServiceControllerStatus.Stopped) return;
+        Console.WriteLine("Stopping the service…");
+        if (service.Status != ServiceControllerStatus.StopPending) service.Stop();
+        Wait(service, ServiceControllerStatus.Stopped, "stop");
+    }
+
+    private static void Start()
+    {
+        using var service = new ServiceController(ServiceName);
+        service.Start();
+        Wait(service, ServiceControllerStatus.Running, "start");
+    }
+
+    private static void Wait(ServiceController service, ServiceControllerStatus status, string action)
+    {
+        try
+        {
+            service.WaitForStatus(status, Timeout);
+        }
+        catch (System.ServiceProcess.TimeoutException)
+        {
+            throw new SetupException($"The service didn't {action}. Look in Event Viewer, under Windows Logs > Application.");
+        }
+    }
+
+    private static void RunSc(params string[] arguments)
+    {
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "sc.exe")) { RedirectStandardOutput = true };
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        using var process = Process.Start(start)!;
+        var output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        if (process.ExitCode != 0) throw new SetupException($"Couldn't set up the service: {output.Trim()}");
+    }
+
+    private static void RequireAdministrator()
+    {
+        if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+            throw new SetupException("Run this from a terminal opened with Run as administrator.");
+    }
+}

@@ -1,0 +1,189 @@
+using System.IO.Pipes;
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Principal;
+using System.Text.Json;
+
+namespace ShellOut.Core;
+
+/// <summary>Talks to the Shell Out server on this PC. Every method throws <see cref="ServerException"/> on failure.</summary>
+public sealed class ServerClient(string pipeName = ServerApi.PipeName) : IDisposable
+{
+    private static readonly TimeSpan UsualTimeout = TimeSpan.FromMinutes(3);
+
+    private readonly HttpClient _http = new(new SocketsHttpHandler
+    {
+        UseProxy = false,
+        ConnectCallback = async (_, cancel) =>
+        {
+            // Identification lets the server see who we are, but not act as us.
+            var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous,
+                TokenImpersonationLevel.Identification);
+            try
+            {
+                await pipe.ConnectAsync(2000, cancel);
+                return pipe;
+            }
+            catch
+            {
+                await pipe.DisposeAsync();
+                throw;
+            }
+        }
+    })
+    {
+        BaseAddress = new("http://localhost/api/"),
+        Timeout = Timeout.InfiniteTimeSpan // Uploads can be slow, so each request sets its own.
+    };
+
+    /// <param name="runId">The deployment to include, or null for the latest.</param>
+    public async Task<ServerState> GetStateAsync(long? runId, CancellationToken cancel = default)
+    {
+        var state = await SendAsync<ServerState>(HttpMethod.Get, runId is null ? "state" : $"state?run={runId}", null, cancel, TimeSpan.FromSeconds(15));
+        return state.ApiVersion == ServerApi.Version
+            ? state
+            : throw new ServerException("The Shell Out server is a different version from this app. Update whichever is older.");
+    }
+
+    public Task<PackageState[]> GetPackagesAsync(CancellationToken cancel = default) =>
+        SendAsync<PackageState[]>(HttpMethod.Get, "packages", null, cancel);
+
+    public Task<Package> SavePackageAsync(Package package, CancellationToken cancel = default) =>
+        SendAsync<Package>(HttpMethod.Post, "packages", package, cancel);
+
+    public Task DeletePackageAsync(long id) => SendAsync(HttpMethod.Delete, $"packages/{id}");
+
+    public Task<HistoryEntry[]> GetHistoryAsync(CancellationToken cancel = default) =>
+        SendAsync<HistoryEntry[]>(HttpMethod.Get, "history", null, cancel);
+
+    public Task<string> GetLogAsync(string path) =>
+        SendAsync<string>(HttpMethod.Get, $"logs?path={Uri.EscapeDataString(path)}", null, default);
+
+    public Task<RunState> StartRunAsync(RunRequest request) => SendAsync<RunState>(HttpMethod.Post, "runs", request, default);
+
+    /// <summary>Tries the failed PCs again with the package as it is now.</summary>
+    public Task RetryRunAsync(long id) => SendAsync(HttpMethod.Post, $"runs/{id}/retry");
+
+    public Task CancelRunAsync(long id) => SendAsync(HttpMethod.Post, $"runs/{id}/cancel");
+
+    /// <summary>Starts a check. Its progress and result are in the server's state.</summary>
+    public Task CheckForUpdatesAsync() => SendAsync(HttpMethod.Post, "updates");
+
+    public Task<WingetPackage[]> SearchWingetAsync(string text, CancellationToken cancel = default) =>
+        SendAsync<WingetPackage[]>(HttpMethod.Get, $"winget?search={Uri.EscapeDataString(text)}", null, cancel);
+
+    public Task<WingetPackage?> MatchMsiAsync(MsiInfo msi, CancellationToken cancel = default) =>
+        SendAsync<WingetPackage?>(HttpMethod.Post, "winget/match", msi, cancel);
+
+    public Task<WebResult> TestWebRuleAsync(WebRule rule, CancellationToken cancel = default) =>
+        SendAsync<WebResult>(HttpMethod.Post, "web", rule, cancel);
+
+    /// <summary>The newest version from wherever the package gets its updates.</summary>
+    public Task<AppRelease> GetLatestAsync(Package package, CancellationToken cancel = default) =>
+        SendAsync<AppRelease>(HttpMethod.Post, "releases", package, cancel);
+
+    /// <summary>Downloads an installer to the server and verifies it there.</summary>
+    public Task<DownloadResult> DownloadAsync(DownloadRequest download, IProgress<double>? progress,
+        CancellationToken cancel) => GuardAsync(async () =>
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "downloads")
+            { Content = JsonContent.Create(download, options: ServerApi.Json) };
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel);
+        await CheckAsync(response, cancel);
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(cancel));
+        while (await reader.ReadLineAsync(cancel) is { } line)
+        {
+            var update = JsonSerializer.Deserialize<DownloadUpdate>(line, ServerApi.Json)!;
+            if (update.Error is not null) throw new ServerException(update.Error);
+            if (update.Result is not null) return update.Result;
+            progress?.Report(update.Fraction);
+        }
+        throw new ServerException("The server stopped before the download finished.");
+    }, cancel);
+
+    /// <summary>Copies an installer from this PC to the server.</summary>
+    /// <returns>Its path on the server.</returns>
+    public Task<string> UploadAsync(string path, IProgress<double>? progress, CancellationToken cancel) => GuardAsync(async () =>
+    {
+        await using var file = File.OpenRead(path);
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"installers?name={Uri.EscapeDataString(Path.GetFileName(path))}")
+            { Content = new StreamContent(new ProgressStream(file, progress), 1024 * 1024) };
+        using var response = await _http.SendAsync(request, cancel);
+        await CheckAsync(response, cancel);
+        return (await response.Content.ReadFromJsonAsync<string>(ServerApi.Json, cancel))!;
+    }, cancel);
+
+    public void Dispose() => _http.Dispose();
+
+    private Task SendAsync(HttpMethod method, string path) => SendAsync<JsonElement?>(method, path, null, default);
+
+    private Task<T> SendAsync<T>(HttpMethod method, string path, object? body, CancellationToken cancel,
+        TimeSpan? timeout = null) => GuardAsync(async () =>
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        limit.CancelAfter(timeout ?? UsualTimeout);
+        using var request = new HttpRequestMessage(method, path);
+        if (body is not null) request.Content = JsonContent.Create(body, body.GetType(), options: ServerApi.Json);
+        using var response = await _http.SendAsync(request, limit.Token);
+        await CheckAsync(response, limit.Token);
+        return response.StatusCode == HttpStatusCode.NoContent
+            ? default!
+            : (await response.Content.ReadFromJsonAsync<T>(ServerApi.Json, limit.Token))!;
+    }, cancel);
+
+    private static async Task CheckAsync(HttpResponseMessage response, CancellationToken cancel)
+    {
+        if (response.IsSuccessStatusCode) return;
+        var message = await response.Content.ReadAsStringAsync(cancel);
+        throw new ServerException(message != "" ? message : $"The server refused the request ({(int)response.StatusCode}).");
+    }
+
+    /// <summary>Turns every failure except the caller's own cancellation into a message for the user.</summary>
+    private static async Task<T> GuardAsync<T>(Func<Task<T>> action, CancellationToken cancel)
+    {
+        try
+        {
+            return await action();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or UnauthorizedAccessException
+                                   || (ex is OperationCanceledException && !cancel.IsCancellationRequested))
+        {
+            throw new ServerException(ex switch
+            {
+                HttpRequestException { InnerException: TimeoutException } => "The Shell Out server isn't running on this PC.",
+                HttpRequestException { InnerException: UnauthorizedAccessException } =>
+                    $@"{Environment.UserDomainName}\{Environment.UserName} isn't allowed to use the Shell Out server on this PC.",
+                OperationCanceledException => "The Shell Out server took too long to respond.",
+                HttpRequestException => $"Lost the connection to the Shell Out server: {ex.Message}",
+                _ => ex.Message
+            }, ex);
+        }
+    }
+
+    private sealed class ProgressStream(FileStream file, IProgress<double>? progress) : Stream
+    {
+        private long _read;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancel = default)
+        {
+            var count = await file.ReadAsync(buffer, cancel);
+            _read += count;
+            if (count > 0) progress?.Report((double)_read / file.Length);
+            return count;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancel) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancel).AsTask();
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+}

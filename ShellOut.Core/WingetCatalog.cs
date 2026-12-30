@@ -35,8 +35,6 @@ public sealed class WingetCatalog(string path, HttpMessageHandler? handler = nul
         ? "Windows doesn't trust the server's security certificate. A web filter on your network may be blocking the site."
         : ex.Message;
 
-    public static string DefaultPath => Path.Combine(Path.GetDirectoryName(Store.DefaultPath)!, "winget.db");
-
     /// <summary>When the catalog was last downloaded, or null if it never was.</summary>
     public DateTime? DownloadedAt => File.Exists(path) ? File.GetLastWriteTime(path) : null;
 

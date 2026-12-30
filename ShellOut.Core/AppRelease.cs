@@ -167,12 +167,6 @@ public sealed class InstallerDownloader(WingetCatalog catalog, HttpMessageHandle
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(60);
     private readonly HttpClient _http = WingetCatalog.CreateClient(handler);
 
-    /// <summary>
-    /// Kept in the user's own profile because installers run as SYSTEM on other PCs,
-    /// so other users of this PC must not be able to replace them.
-    /// </summary>
-    public static string DefaultFolder => Path.Combine(Path.GetDirectoryName(Store.DefaultPath)!, "Packages");
-
     public WebChecker Web { get; } = new(handler);
 
     /// <summary>Uses whichever source the package is set up to check.</summary>

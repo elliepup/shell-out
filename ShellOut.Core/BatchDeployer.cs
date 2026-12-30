@@ -10,12 +10,15 @@ public sealed record TargetUpdate(string Computer, DeployProgress? Progress = nu
 
 /// <summary>Deploys a package to several PCs, a few at a time, and records each in the history.</summary>
 /// <param name="deploy">Replaces the real deployment in tests.</param>
-public sealed class BatchDeployer(Store store, DeployFunction? deploy = null)
+/// <param name="logFolder">Where to save install logs.</param>
+public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, string? logFolder = null)
 {
     /// <summary>Limits the load on the network and on the share holding the installer.</summary>
     public const int MaxParallel = 8;
 
     private readonly DeployFunction _deploy = deploy ?? Deployer.DeployAsync;
+    // Shared by every batch, so several at once don't add up to more.
+    private readonly SemaphoreSlim _slots = new(MaxParallel);
 
     /// <summary>Splits on spaces, commas, semicolons, and new lines, and removes duplicates.</summary>
     public static string[] ParseComputers(string text) => text
@@ -23,23 +26,23 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null)
         .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
     /// <summary>Reports one result per PC. One PC failing or being cancelled doesn't throw.</summary>
+    /// <param name="startedBy">The account to record in the history.</param>
     public async Task RunAsync(Package package, IEnumerable<string> computers, IProgress<TargetUpdate> updates,
-        bool force = false, CancellationToken cancel = default)
+        bool force = false, CancellationToken cancel = default, string startedBy = "")
     {
-        using var slots = new SemaphoreSlim(MaxParallel);
         await Task.WhenAll(computers.Select(computer => Task.Run(async () =>
         {
             DeployResult result;
             try
             {
-                await slots.WaitAsync(cancel);
+                await _slots.WaitAsync(cancel);
                 try
                 {
-                    result = await DeployOneAsync(package, computer, updates, force, cancel);
+                    result = await DeployOneAsync(package, computer, updates, force, startedBy, cancel);
                 }
                 finally
                 {
-                    slots.Release();
+                    _slots.Release();
                 }
             }
             catch (OperationCanceledException)
@@ -55,10 +58,10 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null)
     }
 
     private async Task<DeployResult> DeployOneAsync(Package package, string computer,
-        IProgress<TargetUpdate> updates, bool force, CancellationToken cancel)
+        IProgress<TargetUpdate> updates, bool force, string startedBy, CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
-        var id = store.StartDeployment(package, computer);
+        var id = store.StartDeployment(package, computer, startedBy);
         var result = await GetResultAsync(package, computer, updates, force, cancel);
         try
         {
@@ -81,7 +84,8 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null)
                 ExtraArguments = package.Arguments,
                 SuccessCodes = package.SuccessCodes,
                 Checks = package.Checks,
-                Force = force
+                Force = force,
+                LogFolder = logFolder ?? DataFolder.ForCurrentUser.Logs
             };
             return await _deploy(request, new Relay(computer, updates), cancel);
         }

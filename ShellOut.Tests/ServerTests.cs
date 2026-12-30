@@ -1,0 +1,314 @@
+using System.Net;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Data.Sqlite;
+using ShellOut.Core;
+using ShellOut.Server;
+using Xunit;
+
+namespace ShellOut.Tests;
+
+/// <summary>Runs a real server with fake deployments, and talks to it over a real pipe.</summary>
+public sealed class ServerTests : IAsyncLifetime
+{
+    private static readonly byte[] MsiBytes = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 1, 2, 3];
+    private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("shellout-server-");
+    private readonly string _pipe = $"ShellOut-test-{Guid.NewGuid():N}";
+    private readonly FakeWeb _web = new();
+    private readonly ServerClient _client;
+    private readonly DataFolder _data;
+    private DeployFunction _deploy = (_, _, _) => Task.FromResult(new DeployResult(DeploymentStatus.Succeeded, "ok"));
+    private WebApplication? _server;
+
+    public ServerTests()
+    {
+        _client = new(_pipe);
+        _data = new(Path.Combine(_folder.FullName, "server"));
+    }
+
+    public Task InitializeAsync() => StartAsync();
+
+    public async Task DisposeAsync()
+    {
+        _client.Dispose();
+        await StopAsync();
+        SqliteConnection.ClearAllPools();
+        _folder.Delete(recursive: true);
+    }
+
+    private async Task StartAsync()
+    {
+        _server = ServerHost.Build(_data, _pipe, [], (request, progress, cancel) => _deploy(request, progress, cancel), _web);
+        await _server.StartAsync();
+    }
+
+    private async Task StopAsync()
+    {
+        if (_server is null) return;
+        await _server.StopAsync();
+        await _server.DisposeAsync();
+        _server = null;
+    }
+
+    private async Task<Package> AddPackageAsync(string name = "App")
+    {
+        var local = Path.Combine(_folder.FullName, "app.msi");
+        File.WriteAllBytes(local, MsiBytes);
+        var path = await _client.UploadAsync(local, null, default);
+        return await _client.SavePackageAsync(new(0, name, path, "") { Version = "1.0" });
+    }
+
+    private async Task<RunState> WaitAsync(long id, Func<RunState, bool> condition)
+    {
+        for (var i = 0; i < 200; i++)
+        {
+            if ((await _client.GetStateAsync(id)).Run is { } run && condition(run)) return run;
+            await Task.Delay(25);
+        }
+        throw new TimeoutException();
+    }
+
+    [Fact]
+    public async Task KeepsItsOwnCopyOfUploadedInstallers()
+    {
+        var before = await _client.GetStateAsync(null);
+        var package = await AddPackageAsync();
+        File.Delete(Path.Combine(_folder.FullName, "app.msi"));
+
+        Assert.StartsWith(_data.Packages, package.InstallerPath);
+        Assert.Equal(MsiBytes, File.ReadAllBytes(package.InstallerPath));
+        Assert.Equal(package.Id, Assert.Single(await _client.GetPackagesAsync()).Package.Id);
+        Assert.NotEqual(before.PackagesRevision, (await _client.GetStateAsync(null)).PackagesRevision);
+
+        await _client.DeletePackageAsync(package.Id);
+        Assert.Empty(await _client.GetPackagesAsync());
+    }
+
+    [Fact]
+    public async Task PackageDetailsSurviveTheTrip()
+    {
+        var package = await AddPackageAsync();
+        var check = new Check { Kind = CheckKind.Registry, Path = @"HKLM\SOFTWARE\App", Test = CheckTest.EqualTo, Expected = "1" };
+        await _client.SavePackageAsync(package with
+        {
+            Checks = [check], SuccessCodes = [5, -1], Web = new("https://example.com", "Version", "x64")
+        });
+        var loaded = Assert.Single(await _client.GetPackagesAsync()).Package;
+        Assert.Equal([check], loaded.Checks);
+        Assert.Equal([5, -1], loaded.SuccessCodes);
+        Assert.Equal(new WebRule("https://example.com", "Version", "x64"), loaded.Web);
+    }
+
+    [Theory]
+    [InlineData("", @"C:\Windows\notepad.exe", "name")]
+    [InlineData("App", @"C:\no\such.msi", "Choose it again")]
+    [InlineData("App", @"C:\Windows\win.ini", "MSI or EXE")]
+    public async Task RejectsBadPackages(string name, string path, string expected) =>
+        Assert.Contains(expected, (await Assert.ThrowsAsync<ServerException>(
+            () => _client.SavePackageAsync(new(0, name, path, "")))).Message);
+
+    [Fact]
+    public async Task RejectsUploadsThatAreNotInstallers()
+    {
+        var local = Path.Combine(_folder.FullName, "page.msi");
+        File.WriteAllText(local, "<html>Sign in</html>");
+        await Assert.ThrowsAsync<ServerException>(() => _client.UploadAsync(local, null, default));
+        Assert.Empty(Directory.GetFiles(_data.Packages, "*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task DeploysAndRetriesFailures()
+    {
+        var package = await AddPackageAsync();
+        var tries = 0;
+        _deploy = (request, progress, _) =>
+        {
+            progress.Report(new(DeployStage.Connect));
+            Assert.Equal(_data.Logs, request.LogFolder);
+            return request.Computer == "OFF" && Interlocked.Increment(ref tries) == 1
+                ? throw new DeployException("didn't respond")
+                : Task.FromResult(new DeployResult(DeploymentStatus.Succeeded, "ok"));
+        };
+        var id = (await _client.StartRunAsync(new(package.Id, ["ON", "OFF", "on"], false))).Id;
+        var run = await WaitAsync(id, r => r.IsFinished);
+        Assert.Equal([new("ON", "ok"), new("OFF", "didn't respond")],
+            run.Targets.Select(t => KeyValuePair.Create(t.Computer, t.Result!.Message)));
+
+        await _client.RetryRunAsync(id);
+        run = await WaitAsync(id, r => r.IsFinished);
+        Assert.All(run.Targets, t => Assert.Equal(DeploymentStatus.Succeeded, t.Result!.Status));
+
+        var history = await _client.GetHistoryAsync();
+        Assert.Equal(["OFF", "OFF", "ON"], history.Select(h => h.Computer).Order());
+        Assert.All(history, h => Assert.Equal(WindowsIdentity.GetCurrent().Name, h.StartedBy));
+    }
+
+    [Fact]
+    public async Task KeepsRunningWithoutTheApp()
+    {
+        var package = await AddPackageAsync();
+        var finish = new TaskCompletionSource();
+        _deploy = async (_, progress, _) =>
+        {
+            progress.Report(new(DeployStage.Install));
+            await finish.Task;
+            return new(DeploymentStatus.Succeeded, "ok");
+        };
+        using (var first = new ServerClient(_pipe)) await first.StartRunAsync(new(package.Id, ["PC-1"], false));
+
+        // Another app, opened later, sees the same deployment.
+        var run = (await _client.GetStateAsync(null)).Run!;
+        run = await WaitAsync(run.Id, r => r.Targets[0].InstallSeconds > 0);
+        Assert.False(run.IsFinished);
+        await Assert.ThrowsAsync<ServerException>(() => _client.RetryRunAsync(run.Id));
+        finish.SetResult();
+        await WaitAsync(run.Id, r => r.IsFinished);
+    }
+
+    [Fact]
+    public async Task CancelsDeployments()
+    {
+        var package = await AddPackageAsync();
+        _deploy = async (_, _, cancel) =>
+        {
+            await Task.Delay(Timeout.Infinite, cancel);
+            throw new InvalidOperationException();
+        };
+        var id = (await _client.StartRunAsync(new(package.Id, ["PC-1"], false))).Id;
+        await _client.CancelRunAsync(id);
+        var run = await WaitAsync(id, r => r.IsFinished);
+        Assert.Equal(DeploymentStatus.Cancelled, run.Targets[0].Result!.Status);
+    }
+
+    [Fact]
+    public async Task StoppingCleansUpAndRestartingRecovers()
+    {
+        var package = await AddPackageAsync();
+        var cleanedUp = false;
+        var started = new TaskCompletionSource();
+        _deploy = async (_, _, cancel) =>
+        {
+            started.SetResult();
+            try { await Task.Delay(Timeout.Infinite, cancel); }
+            finally
+            {
+                await Task.Delay(200, CancellationToken.None);
+                cleanedUp = true;
+            }
+            throw new InvalidOperationException();
+        };
+        var id = (await _client.StartRunAsync(new(package.Id, ["PC-1"], false))).Id;
+        await started.Task;
+        await StopAsync();
+        Assert.True(cleanedUp);
+        Assert.Contains("isn't running", (await Assert.ThrowsAsync<ServerException>(() => _client.GetStateAsync(null))).Message);
+
+        // As if the PC had lost power during another one.
+        new Store(_data.Database).StartDeployment(package, "PC-2");
+        await StartAsync();
+        Assert.Null((await _client.GetStateAsync(id)).Run);
+        var history = await _client.GetHistoryAsync();
+        Assert.Equal([("PC-2", DeploymentStatus.Unknown), ("PC-1", DeploymentStatus.Cancelled)],
+            history.Select(h => (h.Computer, h.Result.Status)));
+    }
+
+    [Fact]
+    public async Task OnlyReadsItsOwnLogs()
+    {
+        Directory.CreateDirectory(_data.Logs);
+        var log = Path.Combine(_data.Logs, "a.log");
+        File.WriteAllText(log, "Return value 3 ✓", System.Text.Encoding.Unicode); // Like Windows Installer's.
+        Assert.Equal("Return value 3 ✓", await _client.GetLogAsync(log));
+        foreach (var path in new[] { @"C:\Windows\win.ini", Path.Combine(_data.Logs, "..", "shellout.db"), _data.Logs + "2\\a.log" })
+            await Assert.ThrowsAsync<ServerException>(() => _client.GetLogAsync(path));
+    }
+
+    [Fact]
+    public async Task ChecksAndDownloadsUpdatesFromWebPages()
+    {
+        _web.Files["https://example.com/app"] = """Version 2.0 <a href="/get/app.msi">Download</a>"""u8.ToArray();
+        _web.Files["https://example.com/get/app.msi"] = MsiBytes;
+        var rule = new WebRule("https://example.com/app", "Version", "app.msi");
+        Assert.Equal("2.0", (await _client.TestWebRuleAsync(rule)).Version);
+        var package = await _client.SavePackageAsync(await AddPackageAsync() with { Web = rule });
+
+        await _client.CheckForUpdatesAsync();
+        for (var i = 0; i < 100 && (await _client.GetPackagesAsync())[0].Update.State != UpdateState.Available; i++) await Task.Delay(25);
+        Assert.Equal(new UpdateStatus(UpdateState.Available, "2.0"), (await _client.GetPackagesAsync())[0].Update);
+
+        var release = await _client.GetLatestAsync(package);
+        var result = await _client.DownloadAsync(new(release, release.Installers[0], package.InstallerPath), null, default);
+        Assert.StartsWith(_data.Packages, result.Path);
+        Assert.Equal(MsiBytes, File.ReadAllBytes(result.Path));
+
+        _web.Files.Remove("https://example.com/get/app.msi");
+        Assert.Contains("404", (await Assert.ThrowsAsync<ServerException>(() =>
+            _client.DownloadAsync(new(release, release.Installers[0], ""), null, default))).Message);
+    }
+
+    [Fact]
+    public void MovesExistingDataWithoutChangingIt()
+    {
+        var old = new DataFolder(Path.Combine(_folder.FullName, "old"));
+        var installer = Path.Combine(_folder.FullName, "mine.msi");
+        File.WriteAllBytes(installer, MsiBytes);
+        Directory.CreateDirectory(old.Logs);
+        var log = Path.Combine(old.Logs, "x.log");
+        File.WriteAllText(log, "log");
+        var store = new Store(old.Database);
+        var package = store.SavePackage(new(0, "Mine", installer, ""));
+        store.SavePackage(new(0, "Shared", @"\\server\share\b.msi", ""));
+        store.SavePackage(new(0, "Gone", @"C:\no\such.msi", ""));
+        store.FinishDeployment(store.StartDeployment(package, "PC-1"), new(DeploymentStatus.Failed, "no", 1603, log));
+
+        var target = new DataFolder(Path.Combine(_folder.FullName, "new"));
+        var messages = target.ImportFrom(old);
+        Assert.Contains(messages, m => m.Contains("Copied 3"));
+        Assert.Contains(messages, m => m.Contains("Gone"));
+
+        var moved = new Store(target.Database);
+        var paths = moved.GetPackages().ToDictionary(p => p.Name, p => p.InstallerPath);
+        Assert.StartsWith(target.Packages, paths["Mine"]);
+        Assert.Equal(MsiBytes, File.ReadAllBytes(paths["Mine"]));
+        Assert.Equal(@"\\server\share\b.msi", paths["Shared"]);
+        var newLog = Assert.Single(moved.GetHistory()).Result.LogPath!;
+        Assert.Equal((target.Logs, "log"), (Path.GetDirectoryName(newLog), File.ReadAllText(newLog)));
+
+        Assert.Equal(installer, store.GetPackages().Single(p => p.Name == "Mine").InstallerPath);
+        Assert.Equal(log, store.GetHistory()[0].Result.LogPath);
+        moved.DeletePackage(package.Id);
+        Assert.Contains("Kept", Assert.Single(target.ImportFrom(old)));
+        Assert.Equal(2, moved.GetPackages().Count);
+    }
+
+    [Fact]
+    public void KnowsTheServiceIdentity() => // From: sc showsid ShellOutServer
+        Assert.Equal("S-1-5-80-2939106889-3877286267-17034705-1349801414-1431389817",
+            ServiceSetup.GetServiceSid(ServiceSetup.ServiceName).Value);
+
+    [Fact]
+    public void OnlyTrustedAccountsGetAccess()
+    {
+        var folder = ServiceSetup.CreateFolderSecurity();
+        Assert.True(folder.AreAccessRulesProtected);
+        Assert.Equal(["S-1-5-18", "S-1-5-32-544", ServiceSetup.GetServiceSid(ServiceSetup.ServiceName).Value],
+            folder.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
+                .Select(r => r.IdentityReference.Value).Order(StringComparer.Ordinal));
+
+        var pipe = ServerHost.CreateSecurity([]).GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<System.IO.Pipes.PipeAccessRule>();
+        Assert.Contains(pipe, r => r.IdentityReference.Value == "S-1-5-2" && r.AccessControlType == AccessControlType.Deny);
+        Assert.Equal(new[] { WindowsIdentity.GetCurrent().User!.Value, "S-1-5-32-544" }.Order(),
+            pipe.Where(r => r.AccessControlType == AccessControlType.Allow).Select(r => r.IdentityReference.Value).Order());
+    }
+
+    private sealed class FakeWeb : HttpMessageHandler
+    {
+        public Dictionary<string, byte[]> Files { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel) =>
+            Task.FromResult(Files.TryGetValue(request.RequestUri!.AbsoluteUri, out var content)
+                ? new HttpResponseMessage { Content = new ByteArrayContent(content), RequestMessage = request }
+                : new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request });
+    }
+}
