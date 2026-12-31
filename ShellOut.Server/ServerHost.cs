@@ -64,6 +64,10 @@ public static class ServerHost
             new Updates(store, catalog, downloader, services.GetRequiredService<ILogger<Updates>>()));
         builder.Services.AddHostedService(services => services.GetRequiredService<Updates>());
 
+        builder.Services.AddSingleton(services => new Cleanup(data, store, services.GetRequiredService<Runs>(), time ?? TimeProvider.System,
+            services.GetRequiredService<ILogger<Cleanup>>()));
+        builder.Services.AddHostedService(services => services.GetRequiredService<Cleanup>());
+
         var app = builder.Build();
         app.Use(ReportErrorsAsync);
         app.Use(CheckCallerAsync);
@@ -78,6 +82,7 @@ public static class ServerHost
         var runs = app.Services.GetRequiredService<Runs>();
         var updates = app.Services.GetRequiredService<Updates>();
         var scheduler = app.Services.GetRequiredService<Scheduler>();
+        var cleanup = app.Services.GetRequiredService<Cleanup>();
         var stopping = app.Lifetime.ApplicationStopping;
         var account = WindowsIdentity.GetCurrent().Name;
         var savingOptions = new Lock();
@@ -90,6 +95,7 @@ public static class ServerHost
         api.MapGet("/packages", updates.GetPackages);
         api.MapPost("/packages", (Package package, HttpContext context) =>
         {
+            cleanup.Keep(package.InstallerPath);
             package = Validate(package, catalog, account);
             lock (savingItems)
             {
@@ -208,10 +214,12 @@ public static class ServerHost
             if (options.GetProblem() is { } problem) throw new ServerException(problem);
             lock (savingOptions)
             {
-                if (options.DescribeChangesFrom(store.GetOptions()) is not { Length: > 0 } change) return Results.NoContent();
+                var before = store.GetOptions();
+                if (options.DescribeChangesFrom(before) is not { Length: > 0 } change) return Results.NoContent();
                 store.SaveOptions(options);
                 deployer.Options = options;
                 store.AddChange(GetUser(context), ChangeArea.Settings, "Server settings", change);
+                if ((options.InstallerDays, options.HistoryDays) != (before.InstallerDays, before.HistoryDays)) _ = Task.Run(cleanup.Run);
             }
             updates.Changed();
             return Results.NoContent();

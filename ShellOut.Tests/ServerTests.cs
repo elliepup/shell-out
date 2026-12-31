@@ -321,12 +321,17 @@ public sealed class ServerTests : IAsyncLifetime
         var change = Assert.Single((await _client.GetChangesAsync()).Items);
         Assert.Equal("PCs at a time: 8 \u2192 1; Time limit: 30 minutes \u2192 60 minutes; Hours between update checks: 6 \u2192 0",
             change.Description);
+        await Assert.ThrowsAsync<ServerException>(() => _client.SaveOptionsAsync(options with { HistoryDays = 5 }));
+        options = options with { InstallerDays = 0, HistoryDays = 90, LeftoverDays = 1 };
+        await _client.SaveOptionsAsync(options);
+        Assert.Equal("Keep unused installers: 30 days \u2192 forever; Keep history: forever \u2192 90 days; Remove leftover folders from PCs after: 7 days \u2192 1 day",
+            (await _client.GetChangesAsync()).Items[0].Description);
 
         // Used right away.
         int running = 0, peak = 0;
         _deploy = async (request, _, _) =>
         {
-            Assert.Equal(60, request.Timeout.TotalMinutes);
+            Assert.Equal((60, 1), (request.Timeout.TotalMinutes, request.LeftoverDays));
             peak = Math.Max(peak, Interlocked.Increment(ref running));
             await Task.Delay(20);
             Interlocked.Decrement(ref running);

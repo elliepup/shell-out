@@ -108,6 +108,16 @@ robocopy \\YOUR-PC\C$\ProgramData\ShellOut C:\ProgramData\ShellOut /E
 Connections use Windows file sharing (TCP 445) and Kerberos, and the server refuses NTLM. They're signed, so they can't
 be changed on the way, but only encrypted if file sharing on the server is set to encrypt.
 
+## Clean up
+
+Under **Settings > Cleanup**, choose how long the server keeps things. It checks once a day.
+
+- **Unused installers** are deleted 30 days after the last package stopped using them. This only covers installers that
+  Shell Out saved itself, in `C:\ProgramData\ShellOut\Packages`. Don't keep your own files there.
+- **History** and logs are kept forever, unless you choose otherwise. The Changes page is always kept.
+- **Leftover folders** are what an interrupted deployment can leave on a PC, named `C:\Windows\ShellOut-` and a long code. The
+  next deployment to that PC removes them if they're more than 7 days old and nothing is using them.
+
 ## Build it
 
 `dotnet test ShellOut.Tests` runs the tests, and `Installer\Build.ps1 -Version 1.0.0` builds the installers into `artifacts`.

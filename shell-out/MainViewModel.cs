@@ -351,6 +351,12 @@ public sealed class MainViewModel : Observable
     public Choice[] UpdateCheckChoices { get; } =
         [new("Every hour", 1), new("Every 6 hours", 6), new("Every 12 hours", 12), new("Once a day", 24), new("Only when asked", 0)];
 
+    public Choice[] InstallerDaysChoices { get; } =
+        [new("For 7 days", 7), new("For 30 days", 30), new("For 90 days", 90), new("For 1 year", 365), new("Forever", 0)];
+    public Choice[] HistoryDaysChoices { get; } =
+        [new("For 30 days", 30), new("For 90 days", 90), new("For 6 months", 180), new("For 1 year", 365), new("Forever", 0)];
+    public Choice[] LeftoverDaysChoices { get; } = [new("After 1 day", 1), new("After 7 days", 7), new("After 30 days", 30), new("Never", 0)];
+
     /// <summary>How the server works, shared by everyone who uses it.</summary>
     public ServerOptions Options { get => _options; private set => Set(ref _options, value); }
 

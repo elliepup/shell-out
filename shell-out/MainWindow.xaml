@@ -1065,6 +1065,39 @@
                                 </DockPanel>
                                 </StackPanel>
                             </Border>
+
+                            <TextBlock Margin="0,28,0,0" Style="{StaticResource Heading}" Text="Cleanup" />
+                            <TextBlock Margin="0,2,0,10" Style="{StaticResource Hint}" Text="Also shared by everyone who uses this server." />
+                            <Border Style="{StaticResource Card}">
+                                <StackPanel>
+                                <DockPanel Style="{StaticResource SettingRow}">
+                                    <ComboBox x:Name="InstallerDaysList" AutomationProperties.Name="Keep unused installers" ItemsSource="{Binding InstallerDaysChoices}"
+                                              SelectedValue="{Binding Options.InstallerDays, Mode=OneWay}" Style="{StaticResource SettingList}" />
+                                    <StackPanel Style="{StaticResource SettingText}">
+                                        <TextBlock FontWeight="SemiBold" Text="Keep unused installers" />
+                                        <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="Old versions stay on the server for a while after an update. The Changes page lists what was deleted." />
+                                    </StackPanel>
+                                </DockPanel>
+                                <Border Style="{StaticResource SettingLine}" />
+                                <DockPanel Style="{StaticResource SettingRow}">
+                                    <ComboBox x:Name="HistoryDaysList" AutomationProperties.Name="Keep history" ItemsSource="{Binding HistoryDaysChoices}"
+                                              SelectedValue="{Binding Options.HistoryDays, Mode=OneWay}" Style="{StaticResource SettingList}" />
+                                    <StackPanel Style="{StaticResource SettingText}">
+                                        <TextBlock FontWeight="SemiBold" Text="Keep history" />
+                                        <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="Includes logs. The Changes page is always kept." />
+                                    </StackPanel>
+                                </DockPanel>
+                                <Border Style="{StaticResource SettingLine}" />
+                                <DockPanel Style="{StaticResource SettingRow}">
+                                    <ComboBox x:Name="LeftoverDaysList" AutomationProperties.Name="Remove leftover folders from PCs" ItemsSource="{Binding LeftoverDaysChoices}"
+                                              SelectedValue="{Binding Options.LeftoverDays, Mode=OneWay}" Style="{StaticResource SettingList}" />
+                                    <StackPanel Style="{StaticResource SettingText}">
+                                        <TextBlock FontWeight="SemiBold" Text="Remove leftover folders from PCs" />
+                                        <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="An interrupted deployment can leave a temporary folder behind. The next deployment to that PC removes it, unless it's in use." />
+                                    </StackPanel>
+                                </DockPanel>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
                     </ScrollViewer>
                 </DockPanel>

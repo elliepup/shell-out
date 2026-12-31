@@ -55,7 +55,7 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, st
             {
                 var run = new SequenceRun(sequence, packages, computer,
                     (package, progress, token) => GetResultAsync(package, computer, progress, force, token),
-                    _runScript, TimeSpan.FromMinutes(_options.TimeoutMinutes), new Relay(computer, updates));
+                    (request, progress, token) => _runScript(request with { LeftoverDays = _options.LeftoverDays }, progress, token), TimeSpan.FromMinutes(_options.TimeoutMinutes), new Relay(computer, updates));
                 // Saved as it goes, so the history shows how far it got if the server stops.
                 var result = await run.RunAsync(step => TrySaveProgress(id, step), cancel);
                 return result with { LogPath = TrySaveLog(sequence.Name, computer, run.Log) };
@@ -156,7 +156,8 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, st
                 Checks = package.Checks,
                 Force = force,
                 Timeout = TimeSpan.FromMinutes(_options.TimeoutMinutes),
-                LogFolder = _logFolder
+                LogFolder = _logFolder,
+                LeftoverDays = _options.LeftoverDays
             };
             return await _deploy(request, progress, cancel);
         }

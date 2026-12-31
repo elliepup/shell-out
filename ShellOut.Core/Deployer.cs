@@ -49,6 +49,8 @@ public static partial class Deployer
             Attempt(() => CreateFolderSecurity().CreateDirectory(folder), $"Couldn't open the ADMIN$ share on {computer}");
             folderCreated = true;
 
+            RemoveLeftovers(computer, request.LeftoverDays);
+
             // Check first, so large installers aren't copied to PCs that don't need them.
             progress?.Report(new(DeployStage.Check));
             await CopyRunnerAsync(request, msi, jobName, folder, cancel);
