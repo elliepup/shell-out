@@ -382,6 +382,17 @@ public sealed class Store
             ("$repeat", JsonSerializer.Serialize(schedule.Repeat, Json)), ("$parent", schedule.ParentId))[0]
     };
 
+    /// <summary>Saves what someone changed about a schedule, which isn't the package or sequence.</summary>
+    public void EditSchedule(Schedule schedule) => Execute("""
+        UPDATE schedules SET computers = $computers, group_ids = $groups, force = $force, start_at = $start, next_at = $next,
+            retry_minutes = $retry, repeat = $repeat, created_by = $by
+        WHERE id = $id
+        """,
+        ("$computers", JsonSerializer.Serialize(schedule.Computers, Json)), ("$groups", JsonSerializer.Serialize(schedule.GroupIds, Json)),
+        ("$force", schedule.Force), ("$start", Format(schedule.StartAt)), ("$next", Format(schedule.NextAt)),
+        ("$retry", schedule.RetryMinutes), ("$repeat", JsonSerializer.Serialize(schedule.Repeat, Json)),
+        ("$by", schedule.CreatedBy), ("$id", schedule.Id));
+
     /// <summary>Saves how far a schedule has got.</summary>
     /// <returns>False if it was removed in the meantime.</returns>
     public bool UpdateSchedule(Schedule schedule) => Query("""

@@ -240,6 +240,8 @@ public static class ServerHost
 
         api.MapGet("/schedules", () => store.GetSchedules());
         api.MapPost("/schedules", (ScheduleRequest request, HttpContext context) => scheduler.Add(request, GetUser(context)));
+        api.MapPut("/schedules/{id:long}", (long id, ScheduleRequest request, HttpContext context) =>
+            scheduler.Edit(id, request, GetUser(context)));
         api.MapDelete("/schedules/{id:long}", (long id, HttpContext context) =>
         {
             scheduler.Remove(id, GetUser(context));

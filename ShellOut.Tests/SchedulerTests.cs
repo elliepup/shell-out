@@ -279,6 +279,78 @@ public sealed class SchedulerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ChangesASchedule()
+    {
+        var group = await _client.SaveComputerGroupAsync(new(0, "Lab", ["LAB-1"]));
+        var added = await AddAsync(240, "PC-1", "PC-2");
+        var same = new ScheduleRequest(_package.Id, ["PC-1", "PC-2"], false, Night, 240);
+        var changes = (await _client.GetChangesAsync()).Total;
+        await _client.EditScheduleAsync(added.Id, same);
+        Assert.Equal(changes, (await _client.GetChangesAsync()).Total);
+
+        var revision = (await _client.GetStateAsync(null)).SchedulesRevision;
+        await _client.EditScheduleAsync(added.Id, same with
+        {
+            Computers = ["PC-2", "PC-3"], GroupIds = [group.Id], RetryMinutes = 0, Force = true, StartAt = Night.AddHours(1)
+        });
+        Assert.NotEqual(revision, (await _client.GetStateAsync(null)).SchedulesRevision);
+        var schedule = Assert.Single(await _client.GetSchedulesAsync());
+        Assert.Equal((added.Id, "App", Night.AddHours(1), Night.AddHours(1), 0, true),
+            (schedule.Id, schedule.Name, schedule.StartAt, schedule.NextAt, schedule.RetryMinutes, schedule.Force));
+        var change = (await _client.GetChangesAsync()).Items[0].Description;
+        Assert.StartsWith("Changed the schedule. Time: ", change);
+        Assert.EndsWith("; Added the group Lab, PC-3; Took out PC-1; PCs that are off: keep trying for 4 hours \u2192 skip; Now reinstalls", change);
+
+        await TickAsync(Night);
+        Assert.Empty(_deployed);
+        await TickAsync(Night.AddHours(1));
+        Assert.Equal(["LAB-1", "PC-2", "PC-3"], _deployed.Order());
+        Assert.Contains("finished or was removed", (await Assert.ThrowsAsync<ServerException>(() => _client.EditScheduleAsync(added.Id, same))).Message);
+    }
+
+    [Fact]
+    public async Task ChangesWhetherAScheduleRepeats()
+    {
+        var weekly = await AddWeeklyAsync(240, [DayOfWeek.Saturday], "PC-1");
+        _off["PC-1"] = true;
+        await TickAsync(Night);
+        var waiting = Assert.Single(await _client.GetSchedulesAsync(), s => s.State == ScheduleState.Retrying);
+        var request = new ScheduleRequest(_package.Id, ["PC-1", "PC-2"], false, Night.AddDays(1), 0, Repeat: new([DayOfWeek.Sunday, DayOfWeek.Monday], new(2, 0), Eastern));
+        Assert.Contains("already started", (await Assert.ThrowsAsync<ServerException>(() => _client.EditScheduleAsync(waiting.Id, request))).Message);
+
+        // Whatever already started carries on as it was.
+        Assert.Equal(Night.AddDays(1), (await _client.EditScheduleAsync(weekly.Id, request)).StartAt);
+        Assert.Equal(["PC-1"], Assert.Single(await _client.GetSchedulesAsync(), s => s.State == ScheduleState.Retrying).Computers);
+        _off.Clear();
+        await TickAsync(Night.AddMinutes(10));
+        Assert.Equal(["PC-1"], _deployed);
+
+        await _client.EditScheduleAsync(weekly.Id, request with { Repeat = null });
+        await TickAsync(Night.AddDays(1));
+        Assert.Equal(["PC-1", "PC-1", "PC-2"], _deployed.Order());
+        Assert.Empty(await _client.GetSchedulesAsync());
+    }
+
+    [Fact]
+    public async Task RejectsBadChanges()
+    {
+        var finish = new TaskCompletionSource();
+        _install = _ => finish.Task;
+        var added = await AddAsync(0, "PC-1");
+        var request = new ScheduleRequest(_package.Id, ["PC-1"], false, Night.AddHours(1), 0);
+        await Assert.ThrowsAsync<ServerException>(() => _client.EditScheduleAsync(added.Id, request with { Computers = [] }));
+        await Assert.ThrowsAsync<ServerException>(() => _client.EditScheduleAsync(added.Id, request with { StartAt = _clock.Now.AddHours(-1) }));
+        await Assert.ThrowsAsync<ServerException>(() => _client.EditScheduleAsync(added.Id, request with { GroupIds = [99] }));
+        Assert.Equal(Night, Assert.Single(await _client.GetSchedulesAsync()).StartAt);
+
+        var work = TickAsync(Night);
+        Assert.Contains("already started", (await Assert.ThrowsAsync<ServerException>(() => _client.EditScheduleAsync(added.Id, request))).Message);
+        finish.SetResult();
+        await work;
+        Assert.Single(_deployed);
+    }
+
+    [Fact]
     public async Task RejectsBadRepeats()
     {
         await Assert.ThrowsAsync<ServerException>(() => AddWeeklyAsync(0, [], "PC-1"));

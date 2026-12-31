@@ -212,6 +212,13 @@ public partial class MainWindow : AppWindow
         Tabs.SelectedItem = ScheduledTab; // Shows that it worked.
     }
 
+    private async void OnEditSchedule(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not ScheduleRow { CanEdit: true, Schedule: var schedule }) return;
+        var dialog = new ScheduleWindow(schedule, _model.ComputerGroups.Select(g => g.Group), _model.Server) { Owner = this };
+        if (dialog.ShowDialog() == true) await _model.RefreshAsync();
+    }
+
     private async void OnRemoveSchedule(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not ScheduleRow { Schedule: var schedule }) return;

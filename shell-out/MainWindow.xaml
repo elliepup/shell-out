@@ -298,7 +298,7 @@
                     <ColumnDefinition Width="160" />
                     <ColumnDefinition Width="140" />
                     <ColumnDefinition Width="110" />
-                    <ColumnDefinition Width="34" />
+                    <ColumnDefinition Width="72" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
                     <TextBlock TextTrimming="CharacterEllipsis">
@@ -315,8 +315,12 @@
                                Text="{Binding Status}" />
                 </Border>
                 <TextBlock Grid.Column="3" Style="{StaticResource Cell}" Text="{Binding Who}" ToolTip="{Binding CreatedBy}" />
-                <Button Grid.Column="4" AutomationProperties.Name="{Binding RemoveLabel}" Click="OnRemoveSchedule" Content="&#xE74D;"
-                        Style="{StaticResource IconButton}" ToolTip="{Binding RemoveLabel}" />
+                <StackPanel Grid.Column="4" HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal">
+                    <Button Margin="0,0,4,0" AutomationProperties.Name="Edit" Click="OnEditSchedule" Content="&#xE70F;" Style="{StaticResource IconButton}"
+                            ToolTip="Edit" Visibility="{Binding CanEdit, Converter={StaticResource VisibleIfTrue}}" />
+                    <Button AutomationProperties.Name="{Binding RemoveLabel}" Click="OnRemoveSchedule" Content="&#xE74D;"
+                            Style="{StaticResource IconButton}" ToolTip="{Binding RemoveLabel}" />
+                </StackPanel>
             </Grid>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding Schedule.State}" Value="Running">
@@ -785,12 +789,12 @@
                                             <ColumnDefinition />
                                             <ColumnDefinition Width="160" />
                                             <ColumnDefinition Width="140" />
-                                            <ColumnDefinition Width="144" />
+                                            <ColumnDefinition Width="182" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Style="{StaticResource ColumnHeader}" Text="Name" />
                                         <TextBlock Grid.Column="1" Style="{StaticResource ColumnHeader}" Text="Next start" />
                                         <TextBlock Grid.Column="2" Style="{StaticResource ColumnHeader}" Text="Status" />
-                                        <TextBlock Grid.Column="3" Style="{StaticResource ColumnHeader}" Text="Created by" />
+                                        <TextBlock Grid.Column="3" Style="{StaticResource ColumnHeader}" Text="Set up by" />
                                     </Grid>
                                 </Border>
                                 <ListBox x:Name="ScheduleList" AutomationProperties.Name="Scheduled deployments"

@@ -66,6 +66,8 @@ Choose **Schedule**, then **Every week**, and pick the days. Each time, it uses 
 that already have it, unless you chose to reinstall. That keeps PCs up to date with the versions you approve. Scripts in a
 sequence run every time.
 
+- To change the days, time, or PCs, choose the pencil on the **Scheduled** page. Changes count from the next start. One that
+  has already started, or is still waiting for PCs, carries on as it was. History then names whoever changed it last.
 - It starts at the same time by the clock when daylight saving time begins or ends.
 - PCs that are off are retried until the time runs out or the next one starts, whichever is first.
 - If the server was off for several weeks, it doesn't make up for all of them.

@@ -119,6 +119,10 @@ public sealed class ServerClient(string computer = "", string pipeName = ServerA
     public Task<Schedule> AddScheduleAsync(ScheduleRequest request) =>
         SendAsync<Schedule>(HttpMethod.Post, "schedules", request, default);
 
+    /// <summary>Changes a schedule that hasn't started. It always keeps the same package or sequence.</summary>
+    public Task<Schedule> EditScheduleAsync(long id, ScheduleRequest request) =>
+        SendAsync<Schedule>(HttpMethod.Put, $"schedules/{id}", request, default);
+
     /// <summary>Also cancels the deployment if it has started.</summary>
     public Task RemoveScheduleAsync(long id) => SendAsync(HttpMethod.Delete, $"schedules/{id}");
 

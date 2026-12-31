@@ -10,50 +10,85 @@
     SizeToContent="Height"
     Style="{StaticResource Dialog}"
     WindowStartupLocation="CenterOwner">
-    <StackPanel Margin="24,0,24,24">
-        <TextBlock x:Name="ComputersText" MaxHeight="80" Margin="0" Style="{StaticResource Hint}" TextTrimming="CharacterEllipsis" />
-
-        <Border Margin="0,16,0,0" HorizontalAlignment="Left" Style="{StaticResource Segments}">
-            <StackPanel AutomationProperties.Name="Repeat" Orientation="Horizontal">
-                <RadioButton x:Name="OnceChoice" Checked="OnRepeatChosen" Content="Once" IsChecked="True" Style="{StaticResource Segment}" />
-                <RadioButton x:Name="WeeklyChoice" Checked="OnRepeatChosen" Content="Every week" Style="{StaticResource Segment}" />
+    <Grid Margin="24,0,24,24">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition />
+        </Grid.ColumnDefinitions>
+        <!-- Only when editing. Otherwise the PCs come from the Deploy page. -->
+        <DockPanel x:Name="PcsPanel" Width="280" Margin="0,0,24,0" Visibility="Collapsed">
+            <Label Content="_Computers" DockPanel.Dock="Top" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=ComputersBox}" />
+            <CheckBox x:Name="ForceBox" Margin="0,14,0,0" Content="_Reinstall if already installed" DockPanel.Dock="Bottom" />
+            <StackPanel x:Name="GroupsPanel" DockPanel.Dock="Bottom">
+                <Label Margin="0,14,0,2" Content="Groups" Style="{StaticResource FieldLabel}" />
+                <ScrollViewer MaxHeight="136" Focusable="False">
+                    <ItemsControl x:Name="GroupList" AutomationProperties.Name="Groups" Focusable="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel Height="34" Margin="0,0,10,0">
+                                    <TextBlock Margin="12,0,0,0" VerticalAlignment="Center" DockPanel.Dock="Right" FontSize="12"
+                                               Foreground="{DynamicResource TextTertiary}" Text="{Binding Count}" />
+                                    <CheckBox VerticalAlignment="Center" IsChecked="{Binding IsChosen}" ToolTip="{Binding Detail}">
+                                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                    </CheckBox>
+                                </DockPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
             </StackPanel>
-        </Border>
-        <StackPanel x:Name="DaysPanel" Margin="0,12,0,0" Visibility="Collapsed">
-            <Label Content="Days" Style="{StaticResource FieldLabel}" />
-            <UniformGrid x:Name="DayButtons" Margin="-3,0" Rows="1" />
+            <!-- A canvas ignores the size of what's in it, so a long list scrolls instead of making the window taller. -->
+            <Canvas x:Name="ComputersSpace" MinHeight="92">
+                <TextBox x:Name="ComputersBox" Width="280" Height="{Binding ActualHeight, ElementName=ComputersSpace}" Padding="8,7"
+                         VerticalContentAlignment="Top" AcceptsReturn="True" TextChanged="OnChanged" TextWrapping="Wrap"
+                         VerticalScrollBarVisibility="Auto" />
+            </Canvas>
+        </DockPanel>
+        <StackPanel Grid.Column="1">
+            <TextBlock x:Name="ComputersText" MaxHeight="80" Margin="0" Style="{StaticResource Hint}" TextTrimming="CharacterEllipsis" />
+
+            <Border x:Name="RepeatChoices" Margin="0,16,0,0" HorizontalAlignment="Left" Style="{StaticResource Segments}">
+                <StackPanel AutomationProperties.Name="Repeat" Orientation="Horizontal">
+                    <RadioButton x:Name="OnceChoice" Checked="OnRepeatChosen" Content="Once" IsChecked="True" Style="{StaticResource Segment}" />
+                    <RadioButton x:Name="WeeklyChoice" Checked="OnRepeatChosen" Content="Every week" Style="{StaticResource Segment}" />
+                </StackPanel>
+            </Border>
+            <StackPanel x:Name="DaysPanel" Margin="0,12,0,0" Visibility="Collapsed">
+                <Label Content="Days" Style="{StaticResource FieldLabel}" />
+                <UniformGrid x:Name="DayButtons" Margin="-3,0" Rows="1" />
+            </StackPanel>
+            <Grid Margin="0,12,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition />
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <Label x:Name="DateLabel" Content="_Date" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=DateBox}" />
+                    <DatePicker x:Name="DateBox" SelectedDateChanged="OnChanged" />
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                    <Label Content="_Time" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=TimeBox}" />
+                    <TextBox x:Name="TimeBox" TextChanged="OnChanged" />
+                </StackPanel>
+            </Grid>
+            <!-- Keeps its height, so nothing moves as the text changes. -->
+            <TextBlock x:Name="WhenText" MinHeight="32" AutomationProperties.LiveSetting="Polite" Style="{StaticResource Hint}" />
+
+            <Label Margin="0,12,0,6" Content="If a PC is _off" Style="{StaticResource FieldLabel}"
+                   Target="{Binding ElementName=RetryList}" />
+            <ComboBox x:Name="RetryList" HorizontalAlignment="Stretch" DisplayMemberPath="Text" SelectionChanged="OnChanged" />
+            <TextBlock x:Name="RetryText" MinHeight="32" Style="{StaticResource Hint}" />
+
+            <TextBlock Margin="0,12,0,0" Style="{StaticResource Hint}"
+                       Text="This uses the package as it is when the deployment starts, including any updates you approve before then. The PC running the server has to be on and awake." />
+
+            <TextBlock x:Name="ErrorText" MinHeight="20" Margin="0,12,0,0" AutomationProperties.LiveSetting="Assertive"
+                       Foreground="{DynamicResource Bad}" TextWrapping="Wrap" />
+            <StackPanel Margin="0,8,0,0" HorizontalAlignment="Right" Orientation="Horizontal">
+                <Button Margin="0,0,8,0" Content="Cancel" IsCancel="True" />
+                <Button x:Name="SaveButton" Click="OnSave" Content="_Schedule" IsDefault="True" Style="{StaticResource PrimaryButton}" />
+            </StackPanel>
         </StackPanel>
-        <Grid Margin="0,12,0,0">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition />
-                <ColumnDefinition Width="12" />
-                <ColumnDefinition />
-            </Grid.ColumnDefinitions>
-            <StackPanel>
-                <Label x:Name="DateLabel" Content="_Date" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=DateBox}" />
-                <DatePicker x:Name="DateBox" SelectedDateChanged="OnChanged" />
-            </StackPanel>
-            <StackPanel Grid.Column="2">
-                <Label Content="_Time" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=TimeBox}" />
-                <TextBox x:Name="TimeBox" TextChanged="OnChanged" />
-            </StackPanel>
-        </Grid>
-        <!-- Keeps its height, so nothing moves as the text changes. -->
-        <TextBlock x:Name="WhenText" MinHeight="32" AutomationProperties.LiveSetting="Polite" Style="{StaticResource Hint}" />
-
-        <Label Margin="0,12,0,6" Content="If a PC is _off" Style="{StaticResource FieldLabel}"
-               Target="{Binding ElementName=RetryList}" />
-        <ComboBox x:Name="RetryList" HorizontalAlignment="Stretch" DisplayMemberPath="Text" SelectionChanged="OnChanged" />
-        <TextBlock x:Name="RetryText" MinHeight="32" Style="{StaticResource Hint}" />
-
-        <TextBlock Margin="0,12,0,0" Style="{StaticResource Hint}"
-                   Text="This uses the package as it is when the deployment starts, including any updates you approve before then. The PC running the server has to be on and awake." />
-
-        <TextBlock x:Name="ErrorText" MinHeight="20" Margin="0,12,0,0" AutomationProperties.LiveSetting="Assertive"
-                   Foreground="{DynamicResource Bad}" TextWrapping="Wrap" />
-        <StackPanel Margin="0,8,0,0" HorizontalAlignment="Right" Orientation="Horizontal">
-            <Button Margin="0,0,8,0" Content="Cancel" IsCancel="True" />
-            <Button x:Name="SaveButton" Click="OnSave" Content="_Schedule" IsDefault="True" Style="{StaticResource PrimaryButton}" />
-        </StackPanel>
-    </StackPanel>
+    </Grid>
 </local:AppWindow>
