@@ -3,7 +3,11 @@ namespace ShellOut.Core;
 public delegate Task<ScriptResult> ScriptFunction(ScriptRequest request, IProgress<DeployProgress> progress, CancellationToken cancel);
 
 /// <param name="TimeLimit">The script is stopped if it takes longer.</param>
-public sealed record ScriptRequest(string Computer, string Script, TimeSpan TimeLimit);
+public sealed record ScriptRequest(string Computer, string Script, TimeSpan TimeLimit)
+{
+    /// <inheritdoc cref="DeployRequest.LeftoverDays"/>
+    public int LeftoverDays { get; init; }
+}
 
 /// <param name="Error">Why it failed, or null if it didn't say.</param>
 /// <param name="Output">Everything it wrote.</param>
@@ -31,6 +35,7 @@ public static partial class Deployer
             Attempt(() => RemoteService.CheckAccess(computer), $"Couldn't manage services on {computer}");
             Attempt(() => CreateFolderSecurity().CreateDirectory(folder), $"Couldn't open the ADMIN$ share on {computer}");
             folderCreated = true;
+            RemoveLeftovers(computer, request.LeftoverDays);
 
             await CopyRunnerAsync(folder, cancel);
             await WriteScriptJobAsync(folder, jobName, request, cancel);

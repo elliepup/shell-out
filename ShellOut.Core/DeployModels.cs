@@ -15,6 +15,8 @@ public sealed record DeployRequest(string Computer, string InstallerPath)
     /// <summary>Install even if the PC already has this version or a newer one.</summary>
     public bool Force { get; init; }
     public TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(30);
+    /// <summary>How old folders from interrupted deployments have to be to remove them, or 0 to leave them.</summary>
+    public int LeftoverDays { get; init; }
     /// <summary>Where to save the installer's log.</summary>
     public string LogFolder { get; init; } = DataFolder.ForCurrentUser.Logs;
 }

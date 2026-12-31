@@ -141,9 +141,24 @@ public partial class MainWindow : AppWindow
         if (list.SelectedValue is not int value) return;
         var options = list == ParallelList ? _model.Options with { MaxParallel = value }
             : list == TimeoutList ? _model.Options with { TimeoutMinutes = value }
+            : list == InstallerDaysList ? _model.Options with { InstallerDays = value }
+            : list == HistoryDaysList ? _model.Options with { HistoryDays = value }
+            : list == LeftoverDaysList ? _model.Options with { LeftoverDays = value }
             : _model.Options with { UpdateCheckHours = value };
+        var isShorter = IsShorter(options.HistoryDays, _model.Options.HistoryDays);
+        if ((isShorter || IsShorter(options.InstallerDays, _model.Options.InstallerDays))
+            && !MessageWindow.Ask(this, isShorter ? "Delete older history?" : "Delete unused installers sooner?", isShorter
+                ? $"The server will delete history and logs that are more than {value} days old, for everyone. This can't be undone."
+                : $"The server will delete installers that no package has used for {value} days. This can't be undone.", "Delete"))
+        {
+            list.GetBindingExpression(System.Windows.Controls.Primitives.Selector.SelectedValueProperty)!.UpdateTarget();
+            return;
+        }
         if (options != _model.Options) await TryAsync(() => _model.SaveOptionsAsync(options));
     }
+
+    /// <summary>Whether something will be kept for less time than before. 0 is forever.</summary>
+    private static bool IsShorter(int days, int before) => days != 0 && (before == 0 || days < before);
 
     private async void OnCheckUpdates(object sender, RoutedEventArgs e) => await TryAsync(_model.CheckForUpdatesAsync);
 

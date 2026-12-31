@@ -122,6 +122,9 @@ public sealed class Store
                 name TEXT NOT NULL,
                 computers TEXT NOT NULL,
                 directory TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS unused_installers (
+                path TEXT PRIMARY KEY,
+                since TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS options (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 value TEXT NOT NULL);
@@ -475,7 +478,23 @@ public sealed class Store
         return new([.. changes], counts.Values.Sum(), counts, GetPeople("changes", "account"));
     }
 
-    internal List<string> GetLogPaths() =>
+    /// <returns>How many were deleted.</returns>
+    public int DeleteHistory(DateTimeOffset before) => Query("DELETE FROM deployments WHERE started_at < $before AND status <> $running RETURNING id",
+        r => r.GetInt64(0), ("$before", Format(before)), ("$running", nameof(DeploymentStatus.Running))).Count;
+
+    /// <summary>Installers on the server that no package uses, and when that was first noticed.</summary>
+    public Dictionary<string, DateTimeOffset> GetUnusedInstallers() =>
+        Query("SELECT path, since FROM unused_installers", r => (r.GetString(0), r.GetDateTimeOffset(1))).ToDictionary(x => x.Item1, x => x.Item2);
+
+    public void AddUnusedInstaller(string path, DateTimeOffset since) =>
+        Execute("INSERT OR IGNORE INTO unused_installers (path, since) VALUES ($path, $since)", ("$path", path), ("$since", Format(since)));
+
+    public void ForgetUnusedInstallers(IEnumerable<string> paths)
+    {
+        foreach (var path in paths.ToArray()) Execute("DELETE FROM unused_installers WHERE path = $path", ("$path", path));
+    }
+
+    public List<string> GetLogPaths() =>
         Query("SELECT DISTINCT log_path FROM deployments WHERE log_path IS NOT NULL", r => r.GetString(0));
 
     internal void ReplaceLogPath(string from, string to) =>

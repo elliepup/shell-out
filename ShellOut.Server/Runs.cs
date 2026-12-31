@@ -16,6 +16,9 @@ public sealed class Runs(Store store, BatchDeployer deployer) : IHostedService
     /// <summary>Changes whenever the history does.</summary>
     public long Revision => Interlocked.Read(ref _revision);
 
+    /// <summary>Call after deleting some of it.</summary>
+    public void HistoryChanged() => Interlocked.Increment(ref _revision);
+
     public RunState? Get(long? id)
     {
         lock (_lock) return (id is null ? _runs.LastOrDefault() : _runs.Find(r => r.Id == id))?.GetState();
