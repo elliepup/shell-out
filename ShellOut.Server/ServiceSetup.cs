@@ -106,9 +106,9 @@ public static class ServiceSetup
         if (GetAccount() == "LocalSystem")
             Console.WriteLine("""
 
-                It runs as Local System for now, which usually can't deploy to other PCs. To change that, open
-                Services, then Shell Out Server > Properties > Log On, enter an account that has local admin rights
-                on those PCs, and restart the service.
+                It runs as Local System for now, which usually can't deploy to other PCs. To change that, open the
+                control panel, Shell Out Server in the Start menu, and choose an account that has local admin rights
+                on those PCs.
                 """);
     }
 
@@ -161,7 +161,7 @@ public static class ServiceSetup
             : Role.BuiltIn.Concat(settings.Roles).FirstOrDefault(r => r.Name.Equals(role, StringComparison.OrdinalIgnoreCase))
                 ?? throw new SetupException($"There's no role called {role}. Choose from {string.Join(", ", Role.BuiltIn.Concat(settings.Roles).Select(r => r.Name))}.");
         settings.Allow(FindAccount(account), chosen.Id).Save(DataFolder.ForService);
-        Console.WriteLine($"{account} can use the server as {chosen.Name} once you restart the Shell Out Server service.");
+        Console.WriteLine($"{account} can use the server as {chosen.Name}{ApplyNow()}.");
     }
 
     private static SecurityIdentifier FindAccount(string account)
@@ -176,10 +176,67 @@ public static class ServiceSetup
         }
     }
 
-    public static void SetRemote(bool isAllowed)
+    /// <summary>A running server notices changed settings the next time someone uses it, so this does.</summary>
+    /// <returns>When it applies, to finish a sentence with.</returns>
+    private static string ApplyNow()
+    {
+        using var service = new ServiceController(ServiceName);
+        if (service.Status != ServiceControllerStatus.Running) return " once the service is running";
+        try
+        {
+            using var client = new ServerClient();
+            if (client.GetStateAsync(null).Wait(TimeSpan.FromSeconds(20))) return " now";
+        }
+        catch (AggregateException)
+        {
+            // Said below.
+        }
+        return " once you restart the Shell Out Server service";
+    }
+
+    public static void Control(bool stop, bool start)
     {
         RequireAdministrator();
         if (!Exists()) throw new SetupException("Install the Shell Out server first.");
+        if (stop) Stop();
+        if (start) Start();
+    }
+
+    /// <summary>Changes the account the service runs as and deploys with.</summary>
+    /// <param name="account">Such as CORP\svc-shellout, or "system" for Local System.</param>
+    /// <param name="readPassword">Only used if the account needs one.</param>
+    public static void SetAccount(string account, Func<string> readPassword)
+    {
+        RequireAdministrator();
+        if (!Exists()) throw new SetupException("Install the Shell Out server first.");
+        account = account.Trim();
+        if (account.Equals("system", StringComparison.OrdinalIgnoreCase)) ServiceAccount.Use(ServiceName, "LocalSystem", "");
+        else
+        {
+            // Windows only knows ".\ann" as an account on this PC in some places.
+            var sid = FindAccount(account.StartsWith(@".\") ? $@"{Environment.MachineName}\{account[2..]}" : account);
+            var name = sid.Translate(typeof(NTAccount)).Value;
+            // Windows looks after the passwords of managed service accounts and built-in ones.
+            var needsPassword = !name.EndsWith('$') && !sid.IsWellKnown(WellKnownSidType.NetworkServiceSid)
+                && !sid.IsWellKnown(WellKnownSidType.LocalServiceSid);
+            var password = needsPassword ? readPassword() : "";
+            ServiceAccount.AllowServiceLogOn(sid);
+            // The service would only say that it couldn't start.
+            if (needsPassword) ServiceAccount.CheckPassword(name, password);
+            ServiceAccount.Use(ServiceName, name, password);
+            account = name;
+        }
+        Stop();
+        Start();
+        Console.WriteLine($"The Shell Out server now runs as {(account.Equals("system", StringComparison.OrdinalIgnoreCase) ? "Local System" : account)}.");
+    }
+
+    /// <param name="requireSigning">Turns on what this needs, instead of refusing.</param>
+    public static void SetRemote(bool isAllowed, bool requireSigning = false)
+    {
+        RequireAdministrator();
+        if (!Exists()) throw new SetupException("Install the Shell Out server first.");
+        if (isAllowed && requireSigning) RunPowerShell("Set-SmbServerConfiguration -RequireSecuritySignature $true -Force");
         if (isAllowed && !RequiresSigning())
             throw new SetupException("""
                 Windows file sharing on this PC doesn't require signing yet. Without it, someone on the network could
@@ -192,22 +249,25 @@ public static class ServiceSetup
                 first if old devices, such as scanners, save files here.
                 """);
         (ServerSettings.Read(DataFolder.ForService) with { AllowRemote = isAllowed }).Save(DataFolder.ForService);
-        Console.WriteLine($"Apps on other PCs {(isAllowed ? "can" : "can't")} connect once you restart the Shell Out Server service.");
+        Console.WriteLine($"Apps on other PCs {(isAllowed ? "can" : "can't")} connect{ApplyNow()}.");
         if (isAllowed) Console.WriteLine($"In the app, choose Server and enter {Environment.MachineName}.");
     }
 
     /// <summary>Asks Windows, because the default differs between versions.</summary>
-    private static bool RequiresSigning()
+    private static bool RequiresSigning() =>
+        RunPowerShell("(Get-SmbServerConfiguration).RequireSecuritySignature").Trim().Equals("True", StringComparison.OrdinalIgnoreCase);
+
+    private static string RunPowerShell(string command)
     {
         var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
         {
             RedirectStandardOutput = true,
-            ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", "(Get-SmbServerConfiguration).RequireSecuritySignature" }
+            ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", command }
         };
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEnd();
         process.WaitForExit();
-        return output.Trim().Equals("True", StringComparison.OrdinalIgnoreCase);
+        return output;
     }
 
     /// <summary>Windows works these out from the service's name, so it's the same on every PC.</summary>

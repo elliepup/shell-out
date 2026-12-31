@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The server's control panel and tray icon. Installed next to ShellOut.Server.exe, which does the work. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <!-- Only for the icon in the notification area, which WPF doesn't have. -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
+    <ApplicationIcon>..\shell-out\Assets\logo.ico</ApplicationIcon>
+    <AssemblyTitle>Shell Out Server</AssemblyTitle>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <RuntimeHostConfigurationOption Include="Switch.System.Windows.Appearance.DisableFluentThemeWindowBackdrop" Value="true" />
+  </ItemGroup>
+
+  <!-- Shared with the app, so both look the same. -->
+  <ItemGroup>
+    <Resource Include="..\shell-out\Assets\logo.ico" Link="Assets\logo.ico" />
+    <Page Include="..\shell-out\Themes\*.xaml" Link="Themes\%(Filename)%(Extension)" />
+    <Compile Include="..\shell-out\Themes\Theme.cs;..\shell-out\AppWindow.cs;..\shell-out\AppSettings.cs;..\shell-out\Display.cs;..\shell-out\SearchBox.cs"
+             Link="App\%(Filename)%(Extension)" />
+    <Page Include="..\shell-out\MessageWindow.xaml;..\shell-out\AccessView.xaml;..\shell-out\AccessWindow.xaml;..\shell-out\RoleWindow.xaml"
+          Link="App\%(Filename)%(Extension)" />
+    <Compile Include="..\shell-out\MessageWindow.xaml.cs;..\shell-out\AccessView.xaml.cs;..\shell-out\AccessWindow.xaml.cs;..\shell-out\RoleWindow.xaml.cs"
+             Link="App\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ShellOut.Core\ShellOut.Core.csproj" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.*" />
+  </ItemGroup>
+
+</Project>

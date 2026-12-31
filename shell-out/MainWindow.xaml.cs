@@ -96,46 +96,6 @@ public partial class MainWindow : AppWindow
         };
     }
 
-    private async void OnAddAccess(object sender, RoutedEventArgs e) => await EditAccessAsync(null);
-
-    private async void OnEditAccess(object sender, RoutedEventArgs e)
-    {
-        if ((sender as FrameworkElement)?.DataContext is AccessRow { Entry: var entry }) await EditAccessAsync(entry);
-    }
-
-    private async Task EditAccessAsync(AccessEntry? entry)
-    {
-        var dialog = new AccessWindow(entry, [.. _model.RoleRows.Select(r => r.Role)], _model.Server) { Owner = this };
-        if (dialog.ShowDialog() == true) await _model.RefreshAsync();
-    }
-
-    private async void OnRemoveAccess(object sender, RoutedEventArgs e)
-    {
-        if ((sender as FrameworkElement)?.DataContext is not AccessRow { Entry: var entry }) return;
-        if (MessageWindow.Ask(this, $"Remove access for {entry.Name}?",
-                "They can't use the server anymore, unless another entry includes them. Deployments they scheduled keep running.", "Remove"))
-            await TryAsync(() => _model.RemoveAccessAsync(entry));
-    }
-
-    private async void OnAddRole(object sender, RoutedEventArgs e) => await EditRoleAsync(new("", "", []));
-
-    private async void OnEditRole(object sender, RoutedEventArgs e)
-    {
-        if ((sender as FrameworkElement)?.DataContext is RoleRow { IsCustom: true, Role: var role }) await EditRoleAsync(role);
-    }
-
-    private async Task EditRoleAsync(Role role)
-    {
-        if (new RoleWindow(role, _model.Server) { Owner = this }.ShowDialog() == true) await _model.RefreshAsync();
-    }
-
-    private async void OnRemoveRole(object sender, RoutedEventArgs e)
-    {
-        if ((sender as FrameworkElement)?.DataContext is not RoleRow { IsCustom: true, Role: var role }) return;
-        if (MessageWindow.Ask(this, $"Remove the {role.Name} role?", "Nobody can be given it anymore.", "Remove"))
-            await TryAsync(() => _model.RemoveRoleAsync(role));
-    }
-
     private async void OnMoveToGroup(object sender, RoutedEventArgs e)
     {
         if (_model.SelectedRow is not { } item) return;

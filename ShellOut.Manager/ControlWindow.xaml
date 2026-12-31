@@ -1,0 +1,111 @@
+<app:AppWindow
+    x:Class="ShellOut.Manager.ControlWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:app="clr-namespace:shell_out"
+    Title="Shell Out Server"
+    Width="780"
+    Height="680"
+    MinWidth="640"
+    MinHeight="480"
+    Closed="OnClosed"
+    Loaded="OnLoaded"
+    Style="{StaticResource AppFrame}"
+    WindowStartupLocation="CenterScreen">
+    <DockPanel Margin="32,40,32,28">
+        <DockPanel DockPanel.Dock="Top">
+            <Image Width="28" Height="28" Margin="0,0,12,0" Source="{StaticResource Logo}" />
+            <Border HorizontalAlignment="Right" VerticalAlignment="Center" DockPanel.Dock="Right" Style="{StaticResource Segments}">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton x:Name="ServerChoice" Checked="OnPageChosen" Content="Server" IsChecked="True" Style="{StaticResource Segment}" />
+                    <RadioButton x:Name="AccessChoice" Checked="OnPageChosen" Content="Access" Style="{StaticResource Segment}" />
+                </StackPanel>
+            </Border>
+            <TextBlock VerticalAlignment="Center" FontSize="18" Style="{StaticResource Heading}" Text="Shell Out Server" />
+        </DockPanel>
+
+        <Grid Margin="0,24,0,0">
+            <ScrollViewer x:Name="ServerPage" Margin="0,0,-16,0" Padding="0,0,16,0" Focusable="False">
+                <StackPanel>
+                    <Border Style="{StaticResource Card}">
+                        <DockPanel Style="{StaticResource SettingRow}">
+                            <StackPanel VerticalAlignment="Center" DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button Click="OnStart" Content="_Start" Visibility="{Binding CanStart, Converter={StaticResource VisibleIfTrue}}" />
+                                <Button Margin="0,0,8,0" Click="OnStop" Content="S_top" Visibility="{Binding CanStop, Converter={StaticResource VisibleIfTrue}}" />
+                                <Button Click="OnRestart" Content="_Restart" Visibility="{Binding CanStop, Converter={StaticResource VisibleIfTrue}}" />
+                            </StackPanel>
+                            <Ellipse Width="10" Height="10" Margin="0,0,12,0">
+                                <Ellipse.Style>
+                                    <Style TargetType="Ellipse">
+                                        <Setter Property="Fill" Value="{DynamicResource Bad}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                                                <Setter Property="Fill" Value="{DynamicResource Good}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsBusy}" Value="True">
+                                                <Setter Property="Fill" Value="{DynamicResource TextTertiary}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Ellipse.Style>
+                            </Ellipse>
+                            <StackPanel Style="{StaticResource SettingText}">
+                                <TextBlock AutomationProperties.LiveSetting="Polite" FontWeight="SemiBold" Text="{Binding State}" />
+                                <TextBlock x:Name="VersionText" Margin="0,2,0,0" Style="{StaticResource Hint}" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <TextBlock Margin="0,28,0,10" Style="{StaticResource Heading}" Text="Settings" />
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <DockPanel Style="{StaticResource SettingRow}">
+                                <Button VerticalAlignment="Center" Click="OnChangeAccount" Content="_Change…" DockPanel.Dock="Right" IsEnabled="{Binding CanChange}" />
+                                <StackPanel Style="{StaticResource SettingText}">
+                                    <TextBlock FontWeight="SemiBold" Text="Account" />
+                                    <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="{Binding AccountText}" />
+                                </StackPanel>
+                            </DockPanel>
+                            <Border Style="{StaticResource SettingLine}" />
+                            <DockPanel Style="{StaticResource SettingRow}">
+                                <Button VerticalAlignment="Center" Click="OnChangeRemote" Content="{Binding RemoteLabel}" DockPanel.Dock="Right" IsEnabled="{Binding CanChange}" />
+                                <StackPanel Style="{StaticResource SettingText}">
+                                    <TextBlock FontWeight="SemiBold" Text="Connections from other PCs" />
+                                    <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="{Binding RemoteText}" />
+                                </StackPanel>
+                            </DockPanel>
+                            <Border Style="{StaticResource SettingLine}" />
+                            <DockPanel Style="{StaticResource SettingRow}">
+                                <CheckBox x:Name="TrayBox" VerticalAlignment="Center" AutomationProperties.Name="Show an icon in the notification area" Click="OnTrayChanged" DockPanel.Dock="Right" />
+                                <StackPanel Style="{StaticResource SettingText}">
+                                    <TextBlock FontWeight="SemiBold" Text="Icon in the notification area" />
+                                    <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="Shows administrators of this PC whether the server is running." />
+                                </StackPanel>
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Margin="0,28,0,10" Style="{StaticResource Heading}" Text="If something goes wrong" />
+                    <Border Style="{StaticResource Card}">
+                        <DockPanel Style="{StaticResource SettingRow}">
+                            <StackPanel VerticalAlignment="Center" DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button Margin="0,0,8,0" Click="OnOpenFolder" Content="Open _folder" />
+                                <Button Click="OnOpenEvents" Content="_Event Viewer" />
+                            </StackPanel>
+                            <StackPanel Style="{StaticResource SettingText}">
+                                <TextBlock FontWeight="SemiBold" Text="Files and errors" />
+                                <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="Back up the folder to keep your packages, history, and settings." />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <Grid x:Name="AccessPage" Visibility="Collapsed">
+                <app:AccessView DataContext="{Binding Access}" Visibility="{Binding DataContext.IsConnected, Converter={StaticResource VisibleIfTrue}, RelativeSource={RelativeSource AncestorType=Window}}" />
+                <TextBlock Style="{StaticResource EmptyText}" Text="Start the server to see who has access."
+                           Visibility="{Binding IsDisconnected, Converter={StaticResource VisibleIfTrue}}" />
+            </Grid>
+        </Grid>
+    </DockPanel>
+</app:AppWindow>
