@@ -212,6 +212,13 @@ public partial class MainWindow : AppWindow
         Tabs.SelectedItem = ScheduledTab; // Shows that it worked.
     }
 
+    private async void OnEditSchedule(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not ScheduleRow { CanEdit: true, Schedule: var schedule }) return;
+        var dialog = new ScheduleWindow(schedule, _model.ComputerGroups.Select(g => g.Group), _model.Server) { Owner = this };
+        if (dialog.ShowDialog() == true) await _model.RefreshAsync();
+    }
+
     private async void OnRemoveSchedule(object sender, RoutedEventArgs e)
     {
         if ((sender as FrameworkElement)?.DataContext is not ScheduleRow { Schedule: var schedule }) return;
@@ -221,7 +228,7 @@ public partial class MainWindow : AppWindow
             ScheduleState.Running => MessageWindow.Ask(this, "Cancel this deployment?",
                 $"{schedule.Name} is being deployed now.", "Cancel deployment"),
             _ => MessageWindow.Ask(this, "Remove this schedule?", schedule.Repeat is null ? $"{schedule.Name} won't be deployed."
-                : $"{schedule.Name} won't be deployed every week anymore. A deployment that has already started keeps going.", "Remove")
+                : $"{schedule.Name} won't be deployed on this schedule anymore. A deployment that has already started keeps going.", "Remove")
         };
         if (goAhead)
             await TryAsync(() => _model.RemoveScheduleAsync(schedule));

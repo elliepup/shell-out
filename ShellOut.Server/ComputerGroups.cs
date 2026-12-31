@@ -41,7 +41,7 @@ public sealed class ComputerGroups(Store store, IComputerDirectory directory)
         lock (_saving)
         {
             if (store.GetSchedules().Find(s => s.State != ScheduleState.Ended && s.GroupIds.Contains(id)) is { } schedule)
-                throw new ServerException($"A scheduled deployment of {schedule.Name} uses this group. Remove that first, on the Scheduled page.");
+                throw new ServerException($"A scheduled deployment of {schedule.Name} uses this group. Change or remove that first, on the Scheduled page.");
             if (store.GetComputerGroups().Find(g => g.Id == id) is not { } group) return;
             store.DeleteComputerGroup(id);
             store.AddChange(user, ChangeArea.ComputerGroup, group.Name,
@@ -49,13 +49,15 @@ public sealed class ComputerGroups(Store store, IComputerDirectory directory)
         }
     }
 
-    /// <summary>Adds a schedule, making sure its groups still exist.</summary>
-    public Schedule AddSchedule(Schedule schedule)
+    /// <summary>Adds or changes a schedule, making sure its groups still exist.</summary>
+    public Schedule SaveSchedule(Schedule schedule)
     {
         lock (_saving)
         {
             Find(schedule.GroupIds);
-            return store.AddSchedule(schedule);
+            if (schedule.Id == 0) return store.AddSchedule(schedule);
+            store.EditSchedule(schedule);
+            return schedule;
         }
     }
 
@@ -89,19 +91,23 @@ public sealed class ComputerGroups(Store store, IComputerDirectory directory)
             ?? throw new ServerException("Someone removed one of the groups."))];
     }
 
+    /// <summary>What was added and taken out, or nothing if they're the same.</summary>
+    public static IEnumerable<string> Compare(string[] before, string[] after)
+    {
+        var added = after.Except(before, StringComparer.OrdinalIgnoreCase).ToArray();
+        var removed = before.Except(after, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (added.Length > 0) yield return $"Added {List(added)}";
+        if (removed.Length > 0) yield return $"Took out {List(removed)}";
+    }
+
     private static string Describe(ComputerGroup? before, ComputerGroup after)
     {
         if (before is null) return $"Added, with {Source(after)}";
         var changes = new List<string>();
         if (before.Name != after.Name) changes.Add($"Name: {before.Name} \u2192 {after.Name}");
         if (before.Directory?.Id != after.Directory?.Id) changes.Add($"PCs: {Source(before)} \u2192 {Source(after)}");
-        else if (after.Directory is null) // What's in Active Directory isn't something people change here.
-        {
-            var added = after.Computers.Except(before.Computers, StringComparer.OrdinalIgnoreCase).ToArray();
-            var removed = before.Computers.Except(after.Computers, StringComparer.OrdinalIgnoreCase).ToArray();
-            if (added.Length > 0) changes.Add($"Added {List(added)}");
-            if (removed.Length > 0) changes.Add($"Took out {List(removed)}");
-        }
+        // What's in Active Directory isn't something people change here.
+        else if (after.Directory is null) changes.AddRange(Compare(before.Computers, after.Computers));
         return string.Join("; ", changes);
     }
 

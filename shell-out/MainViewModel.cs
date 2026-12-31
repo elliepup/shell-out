@@ -246,11 +246,13 @@ public sealed class ScheduleRow(Schedule schedule, IReadOnlyList<ComputerGroup> 
         .Distinct(StringComparer.OrdinalIgnoreCase).Count()) + (schedule.GroupIds.Length > 0 ? " now" : "");
     public string CreatedBy { get; } = schedule.CreatedBy;
     public string Who { get; } = Friendly.Account(schedule.CreatedBy);
+    /// <summary>What has started can't be changed.</summary>
+    public bool CanEdit { get; } = schedule.State == ScheduleState.Waiting;
     public string RemoveLabel { get; } = schedule.State == ScheduleState.Running ? "Cancel deployment" : "Remove";
 
     public string Status { get; } = schedule.State switch
     {
-        ScheduleState.Waiting => schedule.Repeat is null ? "Scheduled" : "Weekly",
+        ScheduleState.Waiting => schedule.Repeat is null ? "Scheduled" : "Repeats",
         ScheduleState.Running => "Deploying now",
         ScheduleState.Retrying => "Waiting for PCs",
         _ => "Needs attention"
