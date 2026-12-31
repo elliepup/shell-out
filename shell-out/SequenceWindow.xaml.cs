@@ -15,11 +15,11 @@ namespace shell_out;
 public sealed class StepRow : Observable
 {
     // For XAML, which can't mix these with the enum's own names.
-    public const StepKind Script = StepKind.Script, Package = StepKind.Package, Wait = StepKind.Wait, Restart = StepKind.Restart;
+    public const StepKind Script = StepKind.Script, Package = StepKind.Package, Wait = StepKind.Wait, Restart = StepKind.Restart, Copy = StepKind.Copy;
 
-    private readonly SequenceStep _step;
+    private SequenceStep _step;
     private readonly Func<long, string?> _getPackageName;
-    private string _name, _waitText, _warnText;
+    private string _name, _waitText, _warnText, _startIn, _destination, _folderStatus = "";
     private long _packageId;
     private bool _alwaysRun, _onlyIfNeeded;
     private int _number;
@@ -29,6 +29,7 @@ public sealed class StepRow : Observable
         (_step, _getPackageName) = (step, getPackageName);
         (_name, _packageId, _alwaysRun, _waitText) = (step.Name, step.PackageId, step.AlwaysRun, step.WaitSeconds.ToString());
         (_warnText, _onlyIfNeeded) = (step.WarnMinutes.ToString(), step.OnlyIfNeeded);
+        (_startIn, _destination) = (step.StartIn, step.Destination);
         Document = new(step.Script);
     }
 
@@ -38,21 +39,35 @@ public sealed class StepRow : Observable
     public string Name { get => _name; set { Set(ref _name, value); Notify(nameof(Title)); } }
     public long PackageId { get => _packageId; set { Set(ref _packageId, value); Notify(nameof(Title)); } }
     public string WaitText { get => _waitText; set { Set(ref _waitText, value); Notify(nameof(Title)); } }
+    public string StartIn { get => _startIn; set => Set(ref _startIn, value); }
+    public string Destination { get => _destination; set { Set(ref _destination, value); Notify(nameof(Detail)); } }
+    public string FolderText => _step.FolderId == "" ? "No folder chosen" : $"{_step.FolderName} \u00b7 {_step.DescribeFolder()}";
+    /// <summary>How far copying to the server has got, or what went wrong.</summary>
+    public string FolderStatus { get => _folderStatus; set => Set(ref _folderStatus, value); }
     public string WarnText { get => _warnText; set => Set(ref _warnText, value); }
     public bool OnlyIfNeeded { get => _onlyIfNeeded; set { Set(ref _onlyIfNeeded, value); Notify(nameof(Title)); } }
     public bool AlwaysRun { get => _alwaysRun; set { Set(ref _alwaysRun, value); Notify(nameof(Detail)); } }
     public bool IsScript => _step.Kind == Script;
     public bool IsPackage => _step.Kind == Package;
     public bool IsWait => _step.Kind == Wait;
+    public bool IsCopy => _step.Kind == Copy;
     public bool IsRestart => _step.Kind == Restart;
     public string Title => ToStep().GetTitle(_getPackageName(PackageId));
-    public string Detail => (IsScript ? "PowerShell" : IsPackage ? "Package" : IsRestart ? "Restart" : "Wait") + (AlwaysRun ? " \u00b7 always runs" : "");
+    public string Detail => (IsScript ? "PowerShell" : IsPackage ? "Package" : IsRestart ? "Restart" : IsCopy ? Destination.Trim() == "" ? "Files" : $"Files \u00b7 {Destination.Trim()}" : "Wait") + (AlwaysRun ? " \u00b7 always runs" : "");
+
+    public void UseFolder(CopiedFolder folder)
+    {
+        _step = _step with { FolderId = folder.Id, FolderName = folder.Name, FolderFiles = folder.Files, FolderSize = folder.Size };
+        Notify(nameof(FolderText));
+        Notify(nameof(Title));
+    }
 
     public SequenceStep ToStep() => _step with
     {
         Name = Name.Trim(), Script = Document.Text, PackageId = PackageId, AlwaysRun = AlwaysRun,
         WaitSeconds = int.TryParse(WaitText, out var seconds) ? seconds : 0,
-        WarnMinutes = int.TryParse(WarnText, out var minutes) ? minutes : -1, OnlyIfNeeded = OnlyIfNeeded
+        WarnMinutes = int.TryParse(WarnText, out var minutes) ? minutes : -1, OnlyIfNeeded = OnlyIfNeeded,
+        StartIn = StartIn.Trim(), Destination = Destination.Trim()
     };
 }
 
@@ -63,6 +78,10 @@ public partial class SequenceWindow : AppWindow
     [
         ("Stop a service", "Stop-Service -Name 'ServiceName' -Force"),
         ("Start a service", "Start-Service -Name 'ServiceName'"),
+        ("Run an installer and wait for it", """
+            $setup = Start-Process '.\setup.exe' '/quiet' -Wait -PassThru
+            exit $setup.ExitCode
+            """),
         ("Close an app", "Get-Process -Name 'app' -ErrorAction SilentlyContinue | Stop-Process -Force"),
         ("Create a shortcut on everyone's desktop", """
             $shell = New-Object -ComObject WScript.Shell
@@ -91,7 +110,8 @@ public partial class SequenceWindow : AppWindow
     private readonly DispatcherTimer _syntaxDelay = new() { Interval = TimeSpan.FromMilliseconds(700) };
     private readonly Sequence _original;
     private CancellationTokenSource _checking = new();
-    private int _problemLine;
+    private readonly CancellationTokenSource _closing = new();
+    private int _problemLine, _uploads;
     private bool _isSaving;
 
     public SequenceWindow(Sequence sequence, IEnumerable<Package> packages, IEnumerable<string> groups, ServerClient server)
@@ -164,7 +184,41 @@ public partial class SequenceWindow : AppWindow
         Renumber();
         StepList.SelectedItem = row;
         // After the menu has closed and the fields are showing.
-        Dispatcher.BeginInvoke(() => (row.IsScript ? Editor : row.IsPackage ? PackageBox : row.IsRestart ? WarnBox : (Control)WaitBox).Focus(), DispatcherPriority.Input);
+        Dispatcher.BeginInvoke(() => (row.IsScript ? Editor : row.IsPackage ? PackageBox : row.IsRestart ? WarnBox : row.IsCopy ? FolderButton : (Control)WaitBox).Focus(), DispatcherPriority.Input);
+    }
+
+    private async void OnChooseFolder(object sender, RoutedEventArgs e)
+    {
+        if (Selected is not { IsCopy: true } row) return;
+        var dialog = new Microsoft.Win32.OpenFolderDialog();
+        if (dialog.ShowDialog(this) == true) await UploadFolderAsync(row, dialog.FolderName);
+    }
+
+    /// <summary>The server gets its own copy right away, so the sequence can't be saved without it.</summary>
+    private async Task UploadFolderAsync(StepRow row, string path)
+    {
+        _uploads++;
+        FolderButton.IsEnabled = SaveButton.IsEnabled = false;
+        row.FolderStatus = "Copying to the server\u2026";
+        try
+        {
+            var progress = new Progress<double>(f => { if (_uploads > 0) row.FolderStatus = $"Copying to the server: {f:P0}"; });
+            row.UseFolder(await _server.UploadFolderAsync(path, progress, _closing.Token));
+            row.FolderStatus = "";
+        }
+        catch (ServerException ex)
+        {
+            row.FolderStatus = ex.Message;
+        }
+        catch (OperationCanceledException)
+        {
+            // The window was closed.
+        }
+        finally
+        {
+            _uploads--;
+            FolderButton.IsEnabled = SaveButton.IsEnabled = _uploads == 0 && !_isSaving;
+        }
     }
 
     private void OnRemoveStep(object sender, RoutedEventArgs e)
@@ -252,7 +306,7 @@ public partial class SequenceWindow : AppWindow
 
     private async void OnSave(object sender, RoutedEventArgs e)
     {
-        if (_isSaving) return;
+        if (_isSaving || _uploads > 0) return;
         var sequence = Read();
         if (sequence.GetProblem() is { } problem)
         {
@@ -285,5 +339,6 @@ public partial class SequenceWindow : AppWindow
     {
         _syntaxDelay.Stop();
         _checking.Cancel();
+        _closing.Cancel();
     }
 }

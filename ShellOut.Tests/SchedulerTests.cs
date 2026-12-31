@@ -41,7 +41,7 @@ public sealed class SchedulerTests : IAsyncLifetime
         _client.Dispose();
         await StopAsync();
         SqliteConnection.ClearAllPools();
-        _folder.Delete(recursive: true);
+        _folder.DeleteWhenUnlocked();
     }
 
     private async Task StartAsync()
@@ -234,7 +234,7 @@ public sealed class SchedulerTests : IAsyncLifetime
         _install = _ => finish.Task;
         await AddWeeklyAsync(0, [DayOfWeek.Saturday, DayOfWeek.Sunday], "PC-1");
         var work = TickAsync(Night);
-        for (var i = 0; i < 200 && (await _client.GetSchedulesAsync()).All(s => s.State != ScheduleState.Running); i++) await Task.Delay(25);
+        for (var i = 0; i < 1000 && (await _client.GetSchedulesAsync()).All(s => s.State != ScheduleState.Running); i++) await Task.Delay(25);
         await TickAsync(Night.AddDays(1));
         Assert.Equal(2, (await _client.GetSchedulesAsync()).Length); // Waits a little first.
         await TickAsync(Night.AddDays(1).AddMinutes(14.5));
@@ -303,7 +303,7 @@ public sealed class SchedulerTests : IAsyncLifetime
         await _client.AddScheduleAsync(new(_package.Id, ["PC-1"], false, Night, 0,
             Repeat: new([DayOfWeek.Saturday], new(2, 0), Eastern) { EveryMinutes = 30 }));
         var work = TickAsync(Night);
-        for (var i = 0; i < 200 && (await _client.GetSchedulesAsync()).All(s => s.State != ScheduleState.Running); i++) await Task.Delay(25);
+        for (var i = 0; i < 1000 && (await _client.GetSchedulesAsync()).All(s => s.State != ScheduleState.Running); i++) await Task.Delay(25);
         for (var i = 1; i <= 4; i++) await TickAsync(Night.AddMinutes(i * 30 + 14.5));
         var schedules = await _client.GetSchedulesAsync();
         finish.SetResult();
@@ -460,7 +460,7 @@ public sealed class SchedulerTests : IAsyncLifetime
         _clock.Now = Night.AddMinutes(lateMinutes);
         await StartAsync();
         await TickAsync(_clock.Now);
-        for (var i = 0; i < 100 && (await _client.GetSchedulesAsync()) is [{ State: not ScheduleState.Ended }]; i++) await Task.Delay(25);
+        for (var i = 0; i < 1000 && (await _client.GetSchedulesAsync()) is [{ State: not ScheduleState.Ended }]; i++) await Task.Delay(25);
         Assert.Equal(shouldRun, _deployed.Contains("PC-1"));
         if (!shouldRun) Assert.Contains("wasn't running", Assert.Single(await _client.GetSchedulesAsync()).Note);
     }

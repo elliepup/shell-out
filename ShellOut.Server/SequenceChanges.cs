@@ -44,13 +44,21 @@ internal static class SequenceChanges
         string Show(string group) => group == "" ? "(blank)" : group;
         string Title(SequenceStep step) => step.GetTitle(getPackageName(step.PackageId));
 
+        string ShowPath(string path, string blank) => path == "" ? blank : path;
+
         string DescribeNew(SequenceStep step) => Title(step) + (step.AlwaysRun ? " (runs even if an earlier step fails)" : "")
+            + (step.Kind == StepKind.Copy ? $"\n{step.DescribeFolder()}, to {ShowPath(step.Destination, "a temporary folder")}" : "")
+            + (step.StartIn != "" ? $"\nStarts in {step.StartIn}" : "")
             + (step.Kind == StepKind.Script ? "\n" + string.Join("\n", Lines(step.Script).Select(l => "+ " + l)) : "");
 
         string DescribeChange(SequenceStep old, SequenceStep step)
         {
             var lines = new List<string> { Title(step) };
             if (Title(old) != Title(step)) lines.Add($"Name: {Title(old)} \u2192 {Title(step)}");
+            if (old.FolderId != step.FolderId) lines.Add($"Folder: {old.FolderName}, {old.DescribeFolder()} \u2192 {step.FolderName}, {step.DescribeFolder()}");
+            if (old.Destination != step.Destination)
+                lines.Add($"Copy to: {ShowPath(old.Destination, "a temporary folder")} \u2192 {ShowPath(step.Destination, "a temporary folder")}");
+            if (old.StartIn != step.StartIn) lines.Add($"Start in: {ShowPath(old.StartIn, "(automatic)")} \u2192 {ShowPath(step.StartIn, "(automatic)")}");
             if (old.PackageId != step.PackageId)
                 lines.Add($"Package: {getPackageName(old.PackageId) ?? "(removed)"} \u2192 {getPackageName(step.PackageId) ?? "(removed)"}");
             if (old.WaitSeconds != step.WaitSeconds) lines.Add($"Wait: {old.WaitSeconds} seconds \u2192 {step.WaitSeconds} seconds");

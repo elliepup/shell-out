@@ -46,7 +46,7 @@ public sealed class DownloadTests : IDisposable
           InstallerSha256: {Hash(Installer)}
         """;
 
-    public void Dispose() => _folder.Delete(recursive: true);
+    public void Dispose() => _folder.DeleteWhenUnlocked();
 
     [Fact]
     public void ReadsOnlyInstallersWeCanDeploy()

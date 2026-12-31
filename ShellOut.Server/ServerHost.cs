@@ -27,7 +27,7 @@ public static class ServerHost
     public static WebApplication Build(DataFolder data, string pipeName, IEnumerable<SecurityIdentifier> allowed,
         DeployFunction? deploy = null, HttpMessageHandler? web = null,
         ReachableFunction? isReachable = null, TimeProvider? time = null, bool allowRemote = false,
-        ScriptFunction? runScript = null, IComputerDirectory? directory = null)
+        ScriptFunction? runScript = null, IComputerDirectory? directory = null, IFolderCopier? copier = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
         builder.Host.UseWindowsService(options => options.ServiceName = ServiceSetup.ServiceName);
@@ -51,7 +51,7 @@ public static class ServerHost
         store.MarkInterrupted();
         var catalog = new WingetCatalog(data.Catalog, web);
         var downloader = new InstallerDownloader(catalog, web);
-        var deployer = new BatchDeployer(store, deploy, data.Logs, runScript);
+        var deployer = new BatchDeployer(store, deploy, data.Logs, runScript, data, copier);
         directory ??= new ActiveDirectory();
         var groups = new ComputerGroups(store, directory);
         builder.Services.AddSingleton(new Runs(store, deployer));
@@ -83,6 +83,7 @@ public static class ServerHost
         var updates = app.Services.GetRequiredService<Updates>();
         var scheduler = app.Services.GetRequiredService<Scheduler>();
         var cleanup = app.Services.GetRequiredService<Cleanup>();
+        var folders = new SavedFolders(data);
         var stopping = app.Lifetime.ApplicationStopping;
         var account = WindowsIdentity.GetCurrent().Name;
         var savingOptions = new Lock();
@@ -130,6 +131,11 @@ public static class ServerHost
         {
             sequence = sequence with { Name = (sequence.Name ?? "").Trim(), Steps = sequence.Steps ?? [] };
             if (sequence.GetProblem() is { } problem) throw new ServerException(problem);
+            foreach (var step in sequence.Steps.Where(s => s.Kind == StepKind.Copy))
+            {
+                cleanup.KeepFolder(step.FolderId);
+                if (!folders.Has(step.FolderId)) throw new ServerException($"The server no longer has the folder {step.FolderName}. Choose it again.");
+            }
             lock (savingItems)
             {
                 var packages = store.GetPackages().ToDictionary(p => p.Id, p => p.Name);
@@ -205,6 +211,19 @@ public static class ServerHost
 
         api.MapPost("/installers", async (string name, HttpRequest request, CancellationToken cancel) =>
             Results.Json(await SaveUploadAsync(data, name, request.Body, cancel), ServerApi.Json));
+
+        api.MapPost("/folders", () => Results.Json(folders.Create(), ServerApi.Json));
+        api.MapPost("/folders/{id}/files", async (string id, string path, HttpRequest request, CancellationToken cancel) =>
+        {
+            await folders.AddFileAsync(id, path, request.Body, cancel);
+            return Results.NoContent();
+        });
+        api.MapPost("/folders/{id}/finish", (string id, string name) => folders.Finish(id, name));
+        api.MapDelete("/folders/{id}", (string id) =>
+        {
+            folders.Discard(id);
+            return Results.NoContent();
+        });
 
         api.MapPost("/history", (HistoryQuery query) => store.GetHistoryPage(query));
         api.MapPost("/changes", (ChangeQuery query) => store.GetChangesPage(query));

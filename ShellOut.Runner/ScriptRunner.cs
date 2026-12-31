@@ -47,8 +47,14 @@ try {
 }
 ";
 
-        public static JobOutput Run(string folder, int timeLimitSeconds)
+        public static JobOutput Run(string folder, int timeLimitSeconds, string startIn)
         {
+            startIn = string.IsNullOrEmpty(startIn) ? folder : Environment.ExpandEnvironmentVariables(startIn);
+            if (!Directory.Exists(startIn))
+            {
+                File.WriteAllText(Path.Combine(folder, "script.log"), "");
+                return new JobOutput { ExitCode = 1, ScriptError = $"The folder to start in isn't on this PC: {startIn}" };
+            }
             var errorPath = Path.Combine(folder, "error.txt");
             File.WriteAllText(Path.Combine(folder, "run.ps1"), Wrapper, new UTF8Encoding(true));
             using var log = new Log(Path.Combine(folder, "script.log"));
@@ -58,7 +64,7 @@ try {
                 {
                     FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
                     Arguments = $"-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{Path.Combine(folder, "run.ps1")}\"",
-                    WorkingDirectory = folder,
+                    WorkingDirectory = startIn,
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     RedirectStandardInput = true,

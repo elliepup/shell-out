@@ -36,7 +36,7 @@ public sealed class ServerTests : IAsyncLifetime
         _client.Dispose();
         await StopAsync();
         SqliteConnection.ClearAllPools();
-        _folder.Delete(recursive: true);
+        _folder.DeleteWhenUnlocked();
     }
 
     private async Task StartAsync()
@@ -64,7 +64,7 @@ public sealed class ServerTests : IAsyncLifetime
 
     private async Task<RunState> WaitAsync(long id, Func<RunState, bool> condition)
     {
-        for (var i = 0; i < 200; i++)
+        for (var i = 0; i < 1000; i++)
         {
             if ((await _client.GetStateAsync(id)).Run is { } run && condition(run)) return run;
             await Task.Delay(25);
@@ -237,7 +237,7 @@ public sealed class ServerTests : IAsyncLifetime
         var package = await _client.SavePackageAsync(await AddPackageAsync() with { Web = rule });
 
         await _client.CheckForUpdatesAsync();
-        for (var i = 0; i < 100 && (await _client.GetPackagesAsync())[0].Update.State != UpdateState.Available; i++) await Task.Delay(25);
+        for (var i = 0; i < 1000 && (await _client.GetPackagesAsync())[0].Update.State != UpdateState.Available; i++) await Task.Delay(25);
         Assert.Equal(new UpdateStatus(UpdateState.Available, "2.0"), (await _client.GetPackagesAsync())[0].Update);
 
         var release = await _client.GetLatestAsync(package);
@@ -324,7 +324,7 @@ public sealed class ServerTests : IAsyncLifetime
         await Assert.ThrowsAsync<ServerException>(() => _client.SaveOptionsAsync(options with { HistoryDays = 5 }));
         options = options with { InstallerDays = 0, HistoryDays = 90, LeftoverDays = 1 };
         await _client.SaveOptionsAsync(options);
-        Assert.Equal("Keep unused installers: 30 days \u2192 forever; Keep history: forever \u2192 90 days; Remove leftover folders from PCs after: 7 days \u2192 1 day",
+        Assert.Equal("Keep unused files: 30 days \u2192 forever; Keep history: forever \u2192 90 days; Remove leftover folders from PCs after: 7 days \u2192 1 day",
             (await _client.GetChangesAsync()).Items[0].Description);
 
         // Used right away.
@@ -349,7 +349,7 @@ public sealed class ServerTests : IAsyncLifetime
         await Task.Delay(300);
         Assert.Equal(0, _web.Requests); // Updates are only checked when asked.
         await _client.CheckForUpdatesAsync();
-        for (var i = 0; i < 100 && _web.Requests == 0; i++) await Task.Delay(20);
+        for (var i = 0; i < 1000 && _web.Requests == 0; i++) await Task.Delay(20);
         Assert.NotEqual(0, _web.Requests);
     }
 

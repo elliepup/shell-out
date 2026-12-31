@@ -7,7 +7,7 @@ namespace ShellOut.Core;
 public static class ServerApi
 {
     /// <summary>Raise this when a change would confuse an older app or server.</summary>
-    public const int Version = 11;
+    public const int Version = 12;
     public const string PipeName = "ShellOut";
 
     public static readonly JsonSerializerOptions Json = Configure(new(JsonSerializerDefaults.Web));
@@ -61,6 +61,9 @@ public sealed record DownloadUpdate(double Fraction, DownloadResult? Result = nu
 
 /// <param name="Path">Where the installer is on the server.</param>
 public sealed record DownloadResult(string Path, string? Signer, string? CurrentSigner, string? FileVersion);
+
+/// <summary>A folder that has been copied to the server.</summary>
+public sealed record CopiedFolder(string Id, string Name, int Files, long Size);
 
 /// <summary>The server couldn't be reached or refused a request. The message is meant for the user.</summary>
 public sealed class ServerException(string message, Exception? inner = null) : Exception(message, inner);

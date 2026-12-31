@@ -147,9 +147,9 @@ public partial class MainWindow : AppWindow
             : _model.Options with { UpdateCheckHours = value };
         var isShorter = IsShorter(options.HistoryDays, _model.Options.HistoryDays);
         if ((isShorter || IsShorter(options.InstallerDays, _model.Options.InstallerDays))
-            && !MessageWindow.Ask(this, isShorter ? "Delete older history?" : "Delete unused installers sooner?", isShorter
+            && !MessageWindow.Ask(this, isShorter ? "Delete older history?" : "Delete unused files sooner?", isShorter
                 ? $"The server will delete history and logs that are more than {value} days old, for everyone. This can't be undone."
-                : $"The server will delete installers that no package has used for {value} days. This can't be undone.", "Delete"))
+                : $"The server will delete installers and folders that nothing has used for {value} days. This can't be undone.", "Delete"))
         {
             list.GetBindingExpression(System.Windows.Controls.Primitives.Selector.SelectedValueProperty)!.UpdateTarget();
             return;

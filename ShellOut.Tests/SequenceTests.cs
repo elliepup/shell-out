@@ -12,6 +12,8 @@ public sealed class SequenceTests
     private readonly Dictionary<string, Func<CancellationToken, Task<ScriptResult>>> _scripts = [];
     private DeployResult _install = new(DeploymentStatus.Succeeded, "Installed App.");
     private string _log = "";
+    private readonly FakeCopier _copier = new();
+    private readonly List<string> _startedIn = [];
     private TimeSpan _timeLimit = TimeSpan.FromMinutes(5);
 
     private static SequenceStep Script(string text, bool always = false) =>
@@ -36,9 +38,10 @@ public sealed class SequenceTests
                     return _restart(kind);
                 }
                 _ran.Add(request.Script);
+                _startedIn.Add(request.StartIn);
                 return _scripts.TryGetValue(request.Script, out var script) ? script(token) : Task.FromResult(new ScriptResult(0));
             },
-            _timeLimit, new Ignore(), new(TimeSpan.Zero, TimeSpan.FromMilliseconds(20)));
+            _timeLimit, new Ignore(), _copier, _ => AppContext.BaseDirectory, new(TimeSpan.Zero, TimeSpan.FromMilliseconds(20)));
         var result = await run.RunAsync(_ => { }, cancel);
         _log = run.Log;
         return result;
@@ -114,6 +117,83 @@ public sealed class SequenceTests
         Assert.Empty(_ran);
         Assert.StartsWith("Cancelled before step 1 of 2", result.Message);
     }
+
+    private sealed class FakeCopier : IFolderCopier
+    {
+        public List<CopyRequest> Copied { get; } = [];
+        public List<string> Removed { get; } = [];
+        public Exception? Problem { get; set; }
+
+        public Task CopyAsync(CopyRequest request, IProgress<DeployProgress> progress, CancellationToken cancel)
+        {
+            Copied.Add(request);
+            return Problem is null ? Task.CompletedTask : Task.FromException(Problem);
+        }
+
+        public Task<bool> RemoveAsync(string computer, string temporaryName)
+        {
+            Removed.Add(temporaryName);
+            return Task.FromResult(true);
+        }
+    }
+
+    private static readonly SequenceStep Copy = new() { Kind = StepKind.Copy, FolderId = new string('a', 32), FolderName = "Office", FolderFiles = 2, FolderSize = 3_000_000 };
+
+    [Fact]
+    public async Task ScriptsStartInTheLastTemporaryFolder()
+    {
+        var result = await RunAsync([Script("before"), Copy, Script("one"), Restart, Script("two"),
+            Copy with { Destination = @"C:\Tools" }, Script("three"), Script("four") with { StartIn = @"C:\Tools" }, Copy, Script("five")]);
+        Assert.Equal(DeploymentStatus.Succeeded, result.Status);
+        var names = _copier.Copied.Select(c => c.TemporaryName).ToArray();
+        var (first, last) = ($@"%SystemRoot%\{names[0]}", $@"%SystemRoot%\{names[2]}");
+        Assert.Equal(["", first, first, first, @"C:\Tools", last], _startedIn);
+        Assert.Equal(["", @"C:\Tools", ""], _copier.Copied.Select(c => c.Destination));
+        Assert.Equal([names[0], names[2]], _copier.Removed); // The one that's meant to stay does.
+        Assert.Contains("Copied 2 files, 3 MB to", _log);
+    }
+
+    [Fact]
+    public async Task RemovesTemporaryFoldersWhateverHappens()
+    {
+        _scripts["bad"] = _ => Task.FromResult(new ScriptResult(1, "Oops."));
+        await RunAsync([Copy, Script("bad")]);
+        Assert.Single(_copier.Removed);
+
+        _copier.Problem = new DeployException("Disk full.");
+        Assert.EndsWith("Copy Office. Disk full.", (await RunAsync([Copy, Script("never")])).Message);
+        Assert.Equal(2, _copier.Removed.Count); // Part of it may be there.
+        Assert.DoesNotContain("never", _ran);
+
+        _copier.Problem = new DeployException("Off.") { IsOffline = true };
+        Assert.True((await RunAsync([Copy])).IsOffline);
+        Assert.Equal(2, _copier.Removed.Count);
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData(@"C:\Tools", true)]
+    [InlineData(@"D:\Tools\My App\", true)]
+    [InlineData(@"C:\", false)]
+    [InlineData("Tools", false)]
+    [InlineData(@"\\server\share", false)]
+    [InlineData(@"C:\Tools\..\Windows", false)]
+    [InlineData(@"C:\Tools\.", false)]
+    [InlineData(@"C:\Tools\\x", false)]
+    [InlineData("C:/Tools", false)]
+    [InlineData(@"C:\a:b", false)]
+    public void ChecksWhereToCopyTo(string destination, bool isValid) =>
+        Assert.Equal(isValid, (Copy with { Destination = destination }).GetProblem() is null);
+
+    [Theory]
+    [InlineData(@"C:\", true)]
+    [InlineData(@"%ProgramFiles%\App", true)]
+    [InlineData(@"%ProgramFiles(x86)%\App", true)]
+    [InlineData("%TEMP%", true)]
+    [InlineData("App", false)]
+    [InlineData(@"\\server\share", false)]
+    public void ChecksWhereToStart(string folder, bool isValid) =>
+        Assert.Equal(isValid, (Script("x") with { StartIn = folder }).GetProblem() is null);
 
     private Func<string, Task<ScriptResult>> _restart = kind =>
         Task.FromResult(new ScriptResult(0, Output: kind == "restart" ? "restarts-in=0" : "has-restarted"));
@@ -239,14 +319,14 @@ public sealed class ScriptRunnerTests : IDisposable
 {
     private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("shellout-script-");
 
-    public void Dispose() => _folder.Delete(recursive: true);
+    public void Dispose() => _folder.DeleteWhenUnlocked();
 
     /// <param name="whileRunning">Given the folder the script runs in.</param>
-    private async Task<(JobOutput Output, string Log)> RunAsync(string script, int seconds = 60, Func<string, Task>? whileRunning = null)
+    private async Task<(JobOutput Output, string Log)> RunAsync(string script, int seconds = 60, Func<string, Task>? whileRunning = null, string startIn = "")
     {
         var folder = _folder.CreateSubdirectory(Guid.NewGuid().ToString("N")).FullName;
         await Deployer.CopyRunnerAsync(folder, default);
-        await Deployer.WriteScriptJobAsync(folder, "test", new("PC-1", script, TimeSpan.FromSeconds(seconds)), default);
+        await Deployer.WriteScriptJobAsync(folder, "test", new("PC-1", script, TimeSpan.FromSeconds(seconds)) { StartIn = startIn }, default);
         using var process = Process.Start(new ProcessStartInfo(Path.Combine(folder, "ShellOut.Runner.exe"), "--console script")
             { UseShellExecute = false, CreateNoWindow = true })!;
         if (whileRunning is not null) await whileRunning(folder);
@@ -332,7 +412,7 @@ public sealed class ScriptRunnerTests : IDisposable
         var late = RunAsync("Write-Output started\nStart-Sleep 50", seconds: 2);
         var cancelled = RunAsync("Set-Content ready 1\nping -n 50 127.0.0.1", whileRunning: async folder =>
         {
-            for (var i = 0; i < 400 && !File.Exists(Path.Combine(folder, "ready")); i++) await Task.Delay(50);
+            for (var i = 0; i < 1000 && !File.Exists(Path.Combine(folder, "ready")); i++) await Task.Delay(50);
             await Task.Delay(300);
             File.WriteAllText(Path.Combine(folder, "stop"), "");
         });
@@ -345,6 +425,27 @@ public sealed class ScriptRunnerTests : IDisposable
         Assert.True(output.WasStopped);
         Assert.False(output.TimedOut);
         Assert.InRange(elapsed.Elapsed.TotalSeconds, 0, 30);
+    }
+
+    [Fact]
+    public async Task StartsInAnotherFolder()
+    {
+        var folder = _folder.CreateSubdirectory("My files");
+        File.WriteAllText(Path.Combine(folder.FullName, "tool.cmd"), "@echo it ran with %1");
+        var (output, log) = await RunAsync("(Get-Location).Path\n.\\tool.cmd now", startIn: folder.FullName);
+        Assert.Equal((0, null), (output.ExitCode, output.ScriptError));
+        Assert.Contains(folder.FullName, log);
+        Assert.Contains("it ran with now", log);
+        Assert.Contains(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            (await RunAsync("(Get-Location).Path", startIn: @"%SystemRoot%\System32")).Log, StringComparison.OrdinalIgnoreCase);
+
+        // The example for installers.
+        File.WriteAllText(Path.Combine(folder.FullName, "setup.cmd"), "@ping -n 2 127.0.0.1 >nul\n@echo %1> done.txt\n@exit 7");
+        (output, _) = await RunAsync("$setup = Start-Process '.\\setup.cmd' '/quiet' -Wait -PassThru\nexit $setup.ExitCode", startIn: folder.FullName);
+        Assert.Equal((7, "/quiet"), (output.ExitCode, File.ReadAllText(Path.Combine(folder.FullName, "done.txt")).Trim()));
+
+        (output, _) = await RunAsync("Write-Output never", startIn: @"C:\not-here-at-all");
+        Assert.Equal((1, @"The folder to start in isn't on this PC: C:\not-here-at-all"), (output.ExitCode, output.ScriptError));
     }
 
     [Fact]

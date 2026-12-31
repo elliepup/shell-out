@@ -140,7 +140,7 @@ public sealed class CheckTests
         }
         finally
         {
-            folder.Delete(recursive: true);
+            folder.DeleteWhenUnlocked();
         }
     }
 

@@ -2,7 +2,7 @@ using ShellOut.Core;
 
 namespace ShellOut.Server;
 
-/// <summary>Once a day, deletes installers that no package uses anymore, and history that's older than anyone wants to keep.</summary>
+/// <summary>Once a day, deletes installers and folders that nothing uses anymore, and history that's older than anyone wants to keep.</summary>
 public sealed class Cleanup(DataFolder data, Store store, Runs runs, TimeProvider time, ILogger<Cleanup> logger) : BackgroundService
 {
     private const int MaxNamesInChange = 20;
@@ -14,6 +14,12 @@ public sealed class Cleanup(DataFolder data, Store store, Runs runs, TimeProvide
     {
         lock (_cleaning)
             if (GetKey(installer) is { } key) store.ForgetUnusedInstallers([key]);
+    }
+
+    /// <inheritdoc cref="Keep"/>
+    public void KeepFolder(string id)
+    {
+        lock (_cleaning) store.ForgetUnusedInstallers([GetFolderKey(id)]);
     }
 
     public void Run()
@@ -35,15 +41,36 @@ public sealed class Cleanup(DataFolder data, Store store, Runs runs, TimeProvide
 
     private void CleanInstallers(int days)
     {
-        if (!Directory.Exists(data.Packages)) return;
         var now = time.GetUtcNow();
         var used = store.GetPackages().Select(p => GetKey(p.InstallerPath)).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         var known = store.GetUnusedInstallers();
         var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var deleted = new List<string>();
 
+        var usedFolders = store.GetSequences().SelectMany(s => s.Steps).Select(s => s.FolderId).ToHashSet();
+        var deletedFolders = 0;
+        foreach (var folder in GetFolders(data.Folders))
+        {
+            var name = Path.GetFileName(folder);
+            // Ones that were never finished have an ending after the ID.
+            if (!SequenceStep.IsFolderId(Path.GetFileNameWithoutExtension(name)) || usedFolders.Contains(name)) continue;
+            var key = GetFolderKey(name);
+            found.Add(key);
+            if (!known.TryGetValue(key, out var since)) store.AddUnusedInstaller(key, now);
+            else if (days > 0 && since <= now.AddDays(-days))
+                Try(() =>
+                {
+                    Directory.Delete(folder, recursive: true);
+                    found.Remove(key);
+                    deletedFolders++;
+                });
+        }
+        if (deletedFolders > 0)
+            store.AddChange("Shell Out", ChangeArea.Settings, "Cleanup", $"Deleted {(deletedFolders == 1 ? "a copied folder" : $"{deletedFolders} copied folders")} "
+                + $"that no sequence had used for {days} days");
+
         // Exactly where uploads, downloads, and imports are saved. Anything else isn't ours.
-        foreach (var folder in Directory.GetDirectories(data.Packages).Where(IsReal).SelectMany(Directory.GetDirectories).Where(IsReal))
+        foreach (var folder in GetFolders(data.Packages).SelectMany(GetFolders))
         {
             foreach (var file in new DirectoryInfo(folder).GetFiles())
             {
@@ -94,7 +121,11 @@ public sealed class Cleanup(DataFolder data, Store store, Runs runs, TimeProvide
         return parts.Length < 3 ? null : string.Join('\\', parts[^3..]).ToLowerInvariant();
     }
 
-    private static bool IsReal(string folder) => !File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint);
+    private static string GetFolderKey(string name) => $"folders\\{name}";
+
+    /// <summary>Leaves out links, which lead somewhere else.</summary>
+    private static string[] GetFolders(string folder) => !Directory.Exists(folder) ? []
+        : [.. Directory.GetDirectories(folder).Where(f => !File.GetAttributes(f).HasFlag(FileAttributes.ReparsePoint))];
 
     private static bool IsPartialDownload(string name) =>
         name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) && InstallerType.IsSupported(Path.GetFileNameWithoutExtension(Path.GetFileNameWithoutExtension(name)));

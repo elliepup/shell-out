@@ -21,6 +21,8 @@ public sealed class Job
     [DataMember] public Check[] Checks { get; set; } = new Check[0];
     /// <summary>Scripts only. How long to let it run before stopping it.</summary>
     [DataMember] public int TimeLimitSeconds { get; set; }
+    /// <summary>Scripts only. Where to start it, or blank for the runner's own folder.</summary>
+    [DataMember] public string StartIn { get; set; } = "";
 }
 
 /// <summary>What the runner reports after checking or installing.</summary>

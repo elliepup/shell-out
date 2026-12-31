@@ -7,6 +7,8 @@ public sealed record ScriptRequest(string Computer, string Script, TimeSpan Time
 {
     /// <inheritdoc cref="DeployRequest.LeftoverDays"/>
     public int LeftoverDays { get; init; }
+    /// <summary>Where the script starts, as the PC sees it. Blank for our own temporary folder.</summary>
+    public string StartIn { get; init; } = "";
 }
 
 /// <param name="Error">Why it failed, or null if it didn't say.</param>
@@ -69,7 +71,7 @@ public static partial class Deployer
         // Windows PowerShell misreads accented letters and symbols unless the file starts with a byte order mark.
         await File.WriteAllTextAsync(Path.Combine(folder, "script.ps1"), request.Script, new System.Text.UTF8Encoding(true), cancel);
         await File.WriteAllTextAsync(Path.Combine(folder, "job.json"),
-            JobJson.Write(new Job { ServiceName = jobName, TimeLimitSeconds = (int)request.TimeLimit.TotalSeconds }), cancel);
+            JobJson.Write(new Job { ServiceName = jobName, TimeLimitSeconds = (int)request.TimeLimit.TotalSeconds, StartIn = request.StartIn }), cancel);
         // Created up front because Windows briefly caches "file not found" on network shares.
         await File.WriteAllTextAsync(Path.Combine(folder, "script-output.json"), "", cancel);
     }

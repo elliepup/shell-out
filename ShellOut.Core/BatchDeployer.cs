@@ -12,10 +12,15 @@ public sealed record TargetUpdate(string Computer, DeployProgress? Progress = nu
 /// <param name="deploy">Replaces the real deployment in tests.</param>
 /// <param name="logFolder">Where to save logs.</param>
 /// <param name="runScript">Replaces really running scripts in tests.</param>
-public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, string? logFolder = null, ScriptFunction? runScript = null)
+/// <param name="data">Has the folders that sequences copy.</param>
+/// <param name="copier">Replaces really copying folders in tests.</param>
+public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, string? logFolder = null, ScriptFunction? runScript = null,
+    DataFolder? data = null, IFolderCopier? copier = null)
 {
     private readonly ScriptFunction _runScript = runScript ?? Deployer.RunScriptAsync;
     private readonly string _logFolder = logFolder ?? DataFolder.ForCurrentUser.Logs;
+    private readonly DataFolder _data = data ?? DataFolder.ForCurrentUser;
+    private readonly IFolderCopier _copier = copier ?? new Deployer.FolderCopier();
     private readonly DeployFunction _deploy = deploy ?? Deployer.DeployAsync;
     private readonly Slots _slots = new(store.GetOptions().MaxParallel);
     private volatile ServerOptions _options = store.GetOptions();
@@ -55,7 +60,8 @@ public sealed class BatchDeployer(Store store, DeployFunction? deploy = null, st
             {
                 var run = new SequenceRun(sequence, packages, computer,
                     (package, progress, token) => GetResultAsync(package, computer, progress, force, token),
-                    (request, progress, token) => _runScript(request with { LeftoverDays = _options.LeftoverDays }, progress, token), TimeSpan.FromMinutes(_options.TimeoutMinutes), new Relay(computer, updates));
+                    (request, progress, token) => _runScript(request with { LeftoverDays = _options.LeftoverDays }, progress, token),
+                    TimeSpan.FromMinutes(_options.TimeoutMinutes), new Relay(computer, updates), _copier, _data.GetFolder);
                 // Saved as it goes, so the history shows how far it got if the server stops.
                 var result = await run.RunAsync(step => TrySaveProgress(id, step), cancel);
                 return result with { LogPath = TrySaveLog(sequence.Name, computer, run.Log) };
