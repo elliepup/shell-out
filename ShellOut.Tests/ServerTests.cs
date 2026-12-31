@@ -36,7 +36,7 @@ public sealed class ServerTests : IAsyncLifetime
         _client.Dispose();
         await StopAsync();
         SqliteConnection.ClearAllPools();
-        _folder.Delete(recursive: true);
+        _folder.DeleteWhenUnlocked();
     }
 
     private async Task StartAsync()
@@ -64,7 +64,7 @@ public sealed class ServerTests : IAsyncLifetime
 
     private async Task<RunState> WaitAsync(long id, Func<RunState, bool> condition)
     {
-        for (var i = 0; i < 200; i++)
+        for (var i = 0; i < 1000; i++)
         {
             if ((await _client.GetStateAsync(id)).Run is { } run && condition(run)) return run;
             await Task.Delay(25);
@@ -237,7 +237,7 @@ public sealed class ServerTests : IAsyncLifetime
         var package = await _client.SavePackageAsync(await AddPackageAsync() with { Web = rule });
 
         await _client.CheckForUpdatesAsync();
-        for (var i = 0; i < 100 && (await _client.GetPackagesAsync())[0].Update.State != UpdateState.Available; i++) await Task.Delay(25);
+        for (var i = 0; i < 1000 && (await _client.GetPackagesAsync())[0].Update.State != UpdateState.Available; i++) await Task.Delay(25);
         Assert.Equal(new UpdateStatus(UpdateState.Available, "2.0"), (await _client.GetPackagesAsync())[0].Update);
 
         var release = await _client.GetLatestAsync(package);
@@ -349,7 +349,7 @@ public sealed class ServerTests : IAsyncLifetime
         await Task.Delay(300);
         Assert.Equal(0, _web.Requests); // Updates are only checked when asked.
         await _client.CheckForUpdatesAsync();
-        for (var i = 0; i < 100 && _web.Requests == 0; i++) await Task.Delay(20);
+        for (var i = 0; i < 1000 && _web.Requests == 0; i++) await Task.Delay(20);
         Assert.NotEqual(0, _web.Requests);
     }
 

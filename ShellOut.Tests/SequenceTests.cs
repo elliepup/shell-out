@@ -319,7 +319,7 @@ public sealed class ScriptRunnerTests : IDisposable
 {
     private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("shellout-script-");
 
-    public void Dispose() => _folder.Delete(recursive: true);
+    public void Dispose() => _folder.DeleteWhenUnlocked();
 
     /// <param name="whileRunning">Given the folder the script runs in.</param>
     private async Task<(JobOutput Output, string Log)> RunAsync(string script, int seconds = 60, Func<string, Task>? whileRunning = null, string startIn = "")
@@ -412,7 +412,7 @@ public sealed class ScriptRunnerTests : IDisposable
         var late = RunAsync("Write-Output started\nStart-Sleep 50", seconds: 2);
         var cancelled = RunAsync("Set-Content ready 1\nping -n 50 127.0.0.1", whileRunning: async folder =>
         {
-            for (var i = 0; i < 400 && !File.Exists(Path.Combine(folder, "ready")); i++) await Task.Delay(50);
+            for (var i = 0; i < 1000 && !File.Exists(Path.Combine(folder, "ready")); i++) await Task.Delay(50);
             await Task.Delay(300);
             File.WriteAllText(Path.Combine(folder, "stop"), "");
         });

@@ -11,7 +11,7 @@ public sealed class UpdateTests : IDisposable
     private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("shellout-test-");
     private string CatalogPath => Path.Combine(_folder.FullName, "winget.db");
 
-    public void Dispose() => _folder.Delete(recursive: true);
+    public void Dispose() => _folder.DeleteWhenUnlocked();
 
     [Theory]
     [InlineData("", "3.0.23", "3.0.24", UpdateState.NotLinked)]

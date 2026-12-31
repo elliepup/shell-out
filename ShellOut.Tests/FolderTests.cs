@@ -36,7 +36,7 @@ public sealed class FolderTests : IAsyncLifetime
         await _server.StopAsync();
         await _server.DisposeAsync();
         SqliteConnection.ClearAllPools();
-        _folder.Delete(recursive: true);
+        _folder.DeleteWhenUnlocked();
     }
 
     private sealed class NoWeb : HttpMessageHandler

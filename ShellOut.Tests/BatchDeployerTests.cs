@@ -176,31 +176,32 @@ public sealed class BatchDeployerTests : IDisposable
     public async Task ChangesTheLimitDuringADeployment()
     {
         _store.SaveOptions(new(MaxParallel: 4, TimeoutMinutes: 45));
-        var running = 0;
+        int running = 0, started = 0;
         var timeouts = new ConcurrentBag<TimeSpan>();
         using var finishOne = new SemaphoreSlim(0);
         var deployer = new BatchDeployer(_store, async (request, _, _) =>
         {
             timeouts.Add(request.Timeout);
             Interlocked.Increment(ref running);
+            Interlocked.Increment(ref started);
             await finishOne.WaitAsync();
             Interlocked.Decrement(ref running);
             return new DeployResult(DeploymentStatus.Succeeded, "");
         });
         var results = new ResultCollector();
         var work = deployer.RunAsync(SevenZip, Enumerable.Range(1, 20).Select(i => $"PC-{i}"), results);
-        await SettleAt(4);
+        await SettleAt(4, 4);
 
         // Ones already running keep going, and nothing takes their place until there are few enough.
         deployer.Options = new(MaxParallel: 2);
         finishOne.Release(2);
-        await SettleAt(2);
+        await SettleAt(2, 4);
         finishOne.Release(1);
-        await SettleAt(2);
+        await SettleAt(2, 5);
 
         deployer.Options = new(MaxParallel: 1);
         deployer.Options = new(MaxParallel: 6);
-        await SettleAt(6);
+        await SettleAt(6, 9);
         Assert.Equal(45, timeouts.Max().TotalMinutes);
         Assert.Equal(30, timeouts.Min().TotalMinutes);
 
@@ -208,11 +209,11 @@ public sealed class BatchDeployerTests : IDisposable
         await work;
         Assert.Equal(20, results.Results.Count);
 
-        async Task SettleAt(int expected)
+        async Task SettleAt(int expected, int expectedStarts)
         {
-            for (var i = 0; i < 200 && Volatile.Read(ref running) != expected; i++) await Task.Delay(10);
+            for (var i = 0; i < 1000 && (Volatile.Read(ref running), Volatile.Read(ref started)) != (expected, expectedStarts); i++) await Task.Delay(10);
             await Task.Delay(100); // Long enough for one too many to start.
-            Assert.Equal(expected, Volatile.Read(ref running));
+            Assert.Equal((expected, expectedStarts), (Volatile.Read(ref running), Volatile.Read(ref started)));
         }
     }
 

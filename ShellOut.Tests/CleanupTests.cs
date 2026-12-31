@@ -28,7 +28,7 @@ public sealed class CleanupTests : IDisposable
     {
         _cleanup.Dispose();
         SqliteConnection.ClearAllPools();
-        _folder.Delete(recursive: true);
+        _folder.DeleteWhenUnlocked();
     }
 
     private sealed class Clock : TimeProvider
