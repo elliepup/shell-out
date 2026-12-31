@@ -41,7 +41,7 @@ public sealed class ServerTests : IAsyncLifetime
 
     private async Task StartAsync()
     {
-        _server = ServerHost.Build(_data, _pipe, [], (request, progress, cancel) => _deploy(request, progress, cancel), _web,
+        _server = ServerHost.Build(_data, _pipe, (request, progress, cancel) => _deploy(request, progress, cancel), _web,
             runScript: (request, progress, cancel) => _runScript(request, progress, cancel), directory: _directory);
         await _server.StartAsync();
     }
@@ -299,7 +299,7 @@ public sealed class ServerTests : IAsyncLifetime
             folder.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
                 .Select(r => r.IdentityReference.Value).Order(StringComparer.Ordinal));
 
-        var pipe = ServerHost.CreateSecurity([], allowRemote: false).GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<System.IO.Pipes.PipeAccessRule>();
+        var pipe = AccessList.CreateSecurity(new()).GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<System.IO.Pipes.PipeAccessRule>();
         Assert.Contains(pipe, r => r.IdentityReference.Value == "S-1-5-2" && r.AccessControlType == AccessControlType.Deny);
         Assert.Equal(new[] { WindowsIdentity.GetCurrent().User!.Value, "S-1-5-32-544" }.Order(),
             pipe.Where(r => r.AccessControlType == AccessControlType.Allow).Select(r => r.IdentityReference.Value).Order());
@@ -514,7 +514,7 @@ public sealed class ServerTests : IAsyncLifetime
 
         var page = await _client.GetChangesAsync();
         Assert.Equal(5, page.Total);
-        Assert.Equal([2, 1, 1, 1, 0], Enum.GetValues<ChangeArea>().Select(a => page.Counts.GetValueOrDefault(a)));
+        Assert.Equal([2, 1, 1, 1, 0, 0], Enum.GetValues<ChangeArea>().Select(a => page.Counts.GetValueOrDefault(a)));
         Assert.Equal([WindowsIdentity.GetCurrent().Name], page.People);
         // The other categories are still counted, so the app can show them.
         page = await _client.GetChangesAsync(new(Area: ChangeArea.Schedule));
@@ -579,7 +579,7 @@ public sealed class ServerTests : IAsyncLifetime
     public void RemoteAccessKeepsTheSameAccounts()
     {
         var group = new SecurityIdentifier("S-1-5-21-1-2-3-1234");
-        var rules = ServerHost.CreateSecurity([group], allowRemote: true).GetAccessRules(true, true, typeof(SecurityIdentifier))
+        var rules = AccessList.CreateSecurity(new([group.Value], AllowRemote: true)).GetAccessRules(true, true, typeof(SecurityIdentifier))
             .Cast<System.IO.Pipes.PipeAccessRule>().ToArray();
         Assert.All(rules, r => Assert.Equal(AccessControlType.Allow, r.AccessControlType));
         Assert.Equal(new[] { group.Value, WindowsIdentity.GetCurrent().User!.Value, "S-1-5-32-544" }.Order(),
@@ -597,7 +597,8 @@ public sealed class ServerTests : IAsyncLifetime
     public async Task ConnectsByNameOverWindowsNetworking()
     {
         await StopAsync();
-        _server = ServerHost.Build(_data, _pipe, [], _deploy, _web, allowRemote: true);
+        new ServerSettings(AllowRemote: true).Save(_data);
+        _server = ServerHost.Build(_data, _pipe, _deploy, _web);
         await _server.StartAsync();
         using var client = new ServerClient(Environment.MachineName, _pipe);
         Assert.Equal(WindowsIdentity.GetCurrent().Name, (await client.GetStateAsync(null)).Account);
@@ -616,7 +617,10 @@ public sealed class ServerTests : IAsyncLifetime
         (settings with { AllowRemote = true }).Allow(new("S-1-5-18")).Save(_data);
         settings = ServerSettings.Read(_data);
         Assert.True(settings.AllowRemote);
-        Assert.Equal(["S-1-5-32-544", "S-1-5-18"], settings.AllowedAccounts);
+        // Everyone who had access before there were roles can still do everything.
+        Assert.Equal([("S-1-5-32-544", "Admin"), ("S-1-5-18", "Admin")], settings.Entries.Select(e => (e.Sid, e.RoleId)));
+        settings = settings.Allow(new("S-1-5-18"), "Viewer");
+        Assert.Equal([("S-1-5-32-544", "Admin"), ("S-1-5-18", "Viewer")], settings.Entries.Select(e => (e.Sid, e.RoleId)));
     }
 
     [Fact]

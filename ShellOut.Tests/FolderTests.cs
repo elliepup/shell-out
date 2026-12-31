@@ -26,7 +26,7 @@ public sealed class FolderTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        _server = ServerHost.Build(_data, _pipe, [], web: new NoWeb(), directory: new FakeDirectory());
+        _server = ServerHost.Build(_data, _pipe, web: new NoWeb(), directory: new FakeDirectory());
         await _server.StartAsync();
     }
 

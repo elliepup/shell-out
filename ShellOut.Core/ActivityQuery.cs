@@ -4,7 +4,7 @@ namespace ShellOut.Core;
 public enum HistoryResult { Succeeded, Attention, Failed, Skipped }
 
 // Saved in the database by name, so don't rename these.
-public enum ChangeArea { Package, Sequence, Schedule, Settings, ComputerGroup }
+public enum ChangeArea { Package, Sequence, Schedule, Settings, ComputerGroup, Access }
 
 /// <summary>Which history to show.</summary>
 /// <param name="Search">Words that must all be in the name, computer, message, or account.</param>

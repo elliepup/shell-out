@@ -10,7 +10,7 @@ namespace ShellOut.Server;
 /// <summary>Active Directory couldn't be reached, so it's worth trying again. The message is meant for the user.</summary>
 public sealed class DirectoryException(string message, Exception inner) : Exception(message, inner);
 
-/// <summary>Looks up groups of PCs in Active Directory.</summary>
+/// <summary>Looks up groups of PCs, people, and groups of people in Active Directory.</summary>
 public interface IComputerDirectory
 {
     /// <summary>Finds groups and organizational units by part of their name.</summary>
@@ -20,6 +20,9 @@ public interface IComputerDirectory
     /// <exception cref="ServerException">It no longer exists.</exception>
     /// <exception cref="DirectoryException">Active Directory can't be reached.</exception>
     string[] GetComputers(DirectoryGroup group);
+
+    /// <summary>Finds people and security groups by the start of their name or account.</summary>
+    AccountMatch[] FindAccounts(string text);
 }
 
 /// <summary>Reads the domain of the PC the server runs on, as the server's account. It never changes anything.</summary>
@@ -67,6 +70,31 @@ internal sealed class ActiveDirectory : IComputerDirectory
         }
         using var searcher = new DirectorySearcher(domain, $"(&{filter})", ["name"]) { PageSize = 500 };
         return Read(searcher, r => (string)r.Properties["name"][0]!).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+    });
+
+    public AccountMatch[] FindAccounts(string text) => text.Trim() == "" ? [] : Try(() =>
+    {
+        const string securityGroup = $"(objectCategory=group)(groupType:{HasFlags}:=2147483648)";
+        const string enabledPerson = $"(objectCategory=person)(objectClass=user)(!(userAccountControl:{HasFlags}:=2))";
+        using var domain = OpenDomain();
+        // "anr" is Active Directory's own search by name, which covers first, last, and account names.
+        using var searcher = new DirectorySearcher(domain, $"(&(anr={Escape(text.Trim())})(|(&{securityGroup})(&{enabledPerson})))",
+            ["objectSid", "name", "displayName", "sAMAccountName", "distinguishedName", "objectClass"]) { SizeLimit = MaxMatches };
+        return Read(searcher, r =>
+        {
+            var sid = new SecurityIdentifier((byte[])r.Properties["objectSid"][0]!, 0);
+            var account = (string)r.Properties["sAMAccountName"][0]!;
+            try
+            {
+                account = sid.Translate(typeof(NTAccount)).Value;
+            }
+            catch (SystemException)
+            {
+                // Still worth showing.
+            }
+            return new AccountMatch(sid.Value, account, (string)(r.Properties["displayName"].Count > 0 ? r.Properties["displayName"][0] : r.Properties["name"][0])!,
+                r.Properties["objectClass"].Contains("group"), DescribeLocation((string)r.Properties["distinguishedName"][0]!));
+        }).OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ToArray();
     });
 
     private static List<T> Read<T>(DirectorySearcher searcher, Func<SearchResult, T> read)

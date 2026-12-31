@@ -24,10 +24,11 @@ public static class ServerHost
     /// <param name="runScript">Replaces really running scripts in tests.</param>
     /// <param name="directory">Replaces Active Directory in tests.</param>
     /// <param name="allowRemote">Lets the same accounts connect from other PCs.</param>
-    public static WebApplication Build(DataFolder data, string pipeName, IEnumerable<SecurityIdentifier> allowed,
+    public static WebApplication Build(DataFolder data, string pipeName,
         DeployFunction? deploy = null, HttpMessageHandler? web = null,
-        ReachableFunction? isReachable = null, TimeProvider? time = null, bool allowRemote = false,
-        ScriptFunction? runScript = null, IComputerDirectory? directory = null, IFolderCopier? copier = null)
+        ReachableFunction? isReachable = null, TimeProvider? time = null,
+        ScriptFunction? runScript = null, IComputerDirectory? directory = null, IFolderCopier? copier = null,
+        Func<NamedPipeServerStream, Caller>? identify = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
         builder.Host.UseWindowsService(options => options.ServiceName = ServiceSetup.ServiceName);
@@ -36,7 +37,7 @@ public static class ServerHost
         builder.WebHost.UseNamedPipes(options =>
         {
             options.CurrentUserOnly = false;
-            options.PipeSecurity = CreateSecurity(allowed, allowRemote);
+            options.PipeSecurity = AccessList.CreateSecurity(ServerSettings.Read(data));
         });
         builder.WebHost.ConfigureKestrel(options =>
         {
@@ -68,9 +69,11 @@ public static class ServerHost
             services.GetRequiredService<ILogger<Cleanup>>()));
         builder.Services.AddHostedService(services => services.GetRequiredService<Cleanup>());
 
+        builder.Services.AddSingleton(services => new AccessList(data, pipeName, services.GetRequiredService<ILogger<AccessList>>()));
+
         var app = builder.Build();
         app.Use(ReportErrorsAsync);
-        app.Use(CheckCallerAsync);
+        app.Use((context, next) => CheckCallerAsync(context, next, identify ?? PipeClient.Identify));
         Map(app, data, store, catalog, downloader, deployer, groups, directory);
         return app;
     }
@@ -90,10 +93,13 @@ public static class ServerHost
         // Keeps a package from being removed while a sequence that uses it is being saved.
         var savingItems = new Lock();
 
-        api.MapGet("/state", (long? run) => new ServerState(ServerApi.Version, account, updates.Revision, runs.Revision,
-            scheduler.Revision, catalog.DownloadedAt, updates.IsChecking, updates.Error, runs.Get(run)));
+        api.MapGet("/state", (long? run, HttpContext context) => new ServerState(ServerApi.Version, account, updates.Revision, runs.Revision,
+            scheduler.Revision, catalog.DownloadedAt, updates.IsChecking, updates.Error, runs.Get(run))
+        {
+            Permissions = GetGrant(context).Permissions, Roles = GetGrant(context).Roles
+        }).NeedsAnyRole();
 
-        api.MapGet("/packages", updates.GetPackages);
+        api.MapGet("/packages", updates.GetPackages).NeedsAnyRole();
         api.MapPost("/packages", (Package package, HttpContext context) =>
         {
             cleanup.Keep(package.InstallerPath);
@@ -110,7 +116,7 @@ public static class ServerHost
             updates.PackageChanged(package.Id);
             scheduler.Rename(ItemKind.Package, package.Id, package.Name);
             return package;
-        });
+        }).Needs(Permission.Packages);
         api.MapDelete("/packages/{id:long}", (long id, HttpContext context) =>
         {
             lock (savingItems)
@@ -124,9 +130,9 @@ public static class ServerHost
             }
             updates.PackageChanged(id);
             return Results.NoContent();
-        });
+        }).Needs(Permission.Packages);
 
-        api.MapGet("/sequences", () => store.GetSequences());
+        api.MapGet("/sequences", () => store.GetSequences()).NeedsAnyRole();
         api.MapPost("/sequences", (Sequence sequence, HttpContext context) =>
         {
             sequence = sequence with { Name = (sequence.Name ?? "").Trim(), Steps = sequence.Steps ?? [] };
@@ -150,7 +156,7 @@ public static class ServerHost
             updates.Changed();
             scheduler.Rename(ItemKind.Sequence, sequence.Id, sequence.Name);
             return sequence;
-        });
+        }).Needs(Permission.Sequences);
         api.MapDelete("/sequences/{id:long}", (long id, HttpContext context) =>
         {
             CheckNotScheduled(ItemKind.Sequence, id);
@@ -161,10 +167,12 @@ public static class ServerHost
             store.AddChange(GetUser(context), ChangeArea.Sequence, sequence.Name, SequenceChanges.DescribeRemoved(sequence, i => packages.GetValueOrDefault(i)));
             updates.Changed();
             return Results.NoContent();
-        });
+        }).Needs(Permission.Sequences);
 
         api.MapPost("/groups", (GroupRequest request, HttpContext context) =>
         {
+            foreach (var kind in (request.Items ?? []).Select(i => i.Kind).Distinct())
+                Demand(context, kind == ItemKind.Package ? Permission.Packages : Permission.Sequences);
             lock (savingItems)
             {
                 var group = CleanGroup(request.Group, request.Items ?? []);
@@ -185,49 +193,49 @@ public static class ServerHost
             {
                 if (change != "") store.AddChange(GetUser(context), area, name, change);
             }
-        });
+        }).NeedsAnyRole();
 
-        api.MapGet("/computer-groups", groups.GetAll);
+        api.MapGet("/computer-groups", groups.GetAll).NeedsAnyRole();
         api.MapPost("/computer-groups", (ComputerGroup group, HttpContext context) =>
         {
             group = groups.Save(group, GetUser(context));
             updates.Changed();
             return group;
-        });
+        }).Needs(Permission.Groups);
         api.MapDelete("/computer-groups/{id:long}", (long id, HttpContext context) =>
         {
             groups.Delete(id, GetUser(context));
             updates.Changed();
             return Results.NoContent();
-        });
+        }).Needs(Permission.Groups);
         api.MapPost("/computers", (ComputersRequest request) =>
         {
             var computers = groups.Resolve(request.GroupIds, request.Computers, out var hasChanged);
             if (hasChanged) updates.Changed();
             return computers;
-        });
-        api.MapGet("/directory", (string? search) => directory.Search(search ?? ""));
-        api.MapPost("/directory/computers", (DirectoryGroup group) => directory.GetComputers(group));
+        }).Needs(Permission.Deploy);
+        api.MapGet("/directory", (string? search) => directory.Search(search ?? "")).Needs(Permission.Groups);
+        api.MapPost("/directory/computers", (DirectoryGroup group) => directory.GetComputers(group)).Needs(Permission.Groups);
 
         api.MapPost("/installers", async (string name, HttpRequest request, CancellationToken cancel) =>
-            Results.Json(await SaveUploadAsync(data, name, request.Body, cancel), ServerApi.Json));
+            Results.Json(await SaveUploadAsync(data, name, request.Body, cancel), ServerApi.Json)).Needs(Permission.Packages);
 
-        api.MapPost("/folders", () => Results.Json(folders.Create(), ServerApi.Json));
+        api.MapPost("/folders", () => Results.Json(folders.Create(), ServerApi.Json)).Needs(Permission.Sequences);
         api.MapPost("/folders/{id}/files", async (string id, string path, HttpRequest request, CancellationToken cancel) =>
         {
             await folders.AddFileAsync(id, path, request.Body, cancel);
             return Results.NoContent();
-        });
-        api.MapPost("/folders/{id}/finish", (string id, string name) => folders.Finish(id, name));
+        }).Needs(Permission.Sequences);
+        api.MapPost("/folders/{id}/finish", (string id, string name) => folders.Finish(id, name)).Needs(Permission.Sequences);
         api.MapDelete("/folders/{id}", (string id) =>
         {
             folders.Discard(id);
             return Results.NoContent();
-        });
+        }).Needs(Permission.Sequences);
 
-        api.MapPost("/history", (HistoryQuery query) => store.GetHistoryPage(query));
-        api.MapPost("/changes", (ChangeQuery query) => store.GetChangesPage(query));
-        api.MapGet("/options", () => store.GetOptions());
+        api.MapPost("/history", (HistoryQuery query) => store.GetHistoryPage(query)).NeedsAnyRole();
+        api.MapPost("/changes", (ChangeQuery query) => store.GetChangesPage(query)).NeedsAnyRole();
+        api.MapGet("/options", () => store.GetOptions()).NeedsAnyRole();
         api.MapPost("/options", (ServerOptions options, HttpContext context) =>
         {
             if (options.GetProblem() is { } problem) throw new ServerException(problem);
@@ -242,7 +250,7 @@ public static class ServerHost
             }
             updates.Changed();
             return Results.NoContent();
-        });
+        }).Needs(Permission.Settings);
         api.MapGet("/logs", async (string path, CancellationToken cancel) =>
         {
             var full = Path.GetFullPath(path);
@@ -251,45 +259,78 @@ public static class ServerHost
                 || !File.Exists(full))
                 throw new ServerException("The server no longer has that log.");
             return Results.Json(await File.ReadAllTextAsync(full, cancel), ServerApi.Json);
-        });
+        }).NeedsAnyRole();
 
-        api.MapPost("/runs", (RunRequest request, HttpContext context) => runs.Start(request, GetUser(context)));
+        api.MapPost("/runs", (RunRequest request, HttpContext context) => runs.Start(request, GetUser(context))).Needs(Permission.Deploy);
         api.MapPost("/runs/{id:long}/retry", (long id, HttpContext context) =>
         {
             runs.Retry(id, GetUser(context));
             return Results.NoContent();
-        });
+        }).Needs(Permission.Deploy);
         api.MapPost("/runs/{id:long}/cancel", (long id) =>
         {
             runs.Cancel(id);
             return Results.NoContent();
-        });
+        }).Needs(Permission.Deploy);
 
-        api.MapGet("/schedules", () => store.GetSchedules());
-        api.MapPost("/schedules", (ScheduleRequest request, HttpContext context) => scheduler.Add(request, GetUser(context)));
+        api.MapGet("/schedules", () => store.GetSchedules()).NeedsAnyRole();
+        api.MapPost("/schedules", (ScheduleRequest request, HttpContext context) => scheduler.Add(request, GetUser(context))).Needs(Permission.Schedule);
         api.MapPut("/schedules/{id:long}", (long id, ScheduleRequest request, HttpContext context) =>
-            scheduler.Edit(id, request, GetUser(context)));
+            scheduler.Edit(id, request, GetUser(context))).Needs(Permission.Schedule);
         api.MapDelete("/schedules/{id:long}", (long id, HttpContext context) =>
         {
             scheduler.Remove(id, GetUser(context));
             return Results.NoContent();
-        });
+        }).Needs(Permission.Schedule);
 
         api.MapPost("/updates", () =>
         {
             _ = Task.Run(() => updates.CheckAsync(stopping));
             return Results.NoContent();
-        });
+        }).Needs(Permission.Packages);
         api.MapGet("/winget", async (string? search, CancellationToken cancel) =>
         {
             if (catalog.DownloadedAt is null) await catalog.DownloadAsync(cancel);
             return catalog.Search(search ?? "");
-        });
-        api.MapPost("/winget/match", (MsiInfo msi) => Results.Json(catalog.FindByMsi(msi), ServerApi.Json));
-        api.MapPost("/web", (WebRule rule, CancellationToken cancel) => downloader.Web.CheckAsync(rule, cancel));
-        api.MapPost("/releases", (Package package, CancellationToken cancel) => downloader.GetLatestAsync(package, cancel));
+        }).Needs(Permission.Packages);
+        api.MapPost("/winget/match", (MsiInfo msi) => Results.Json(catalog.FindByMsi(msi), ServerApi.Json)).Needs(Permission.Packages);
+        api.MapPost("/web", (WebRule rule, CancellationToken cancel) => downloader.Web.CheckAsync(rule, cancel)).Needs(Permission.Packages);
+        api.MapPost("/releases", (Package package, CancellationToken cancel) => downloader.GetLatestAsync(package, cancel)).Needs(Permission.Packages);
         api.MapPost("/downloads", (DownloadRequest request, HttpContext context) =>
-            DownloadAsync(downloader, data, request, context));
+            DownloadAsync(downloader, data, request, context)).Needs(Permission.Packages);
+
+        var access = app.Services.GetRequiredService<AccessList>();
+        api.MapGet("/access", () => access.State).Needs(Permission.Access);
+        api.MapPost("/access", (AccessEntry entry, HttpContext context) =>
+        {
+            (entry, var change) = access.Save(entry, GetCaller(context));
+            RecordAccess(context, entry.Name, change);
+            return entry;
+        }).Needs(Permission.Access);
+        api.MapDelete("/access/{sid}", (string sid, HttpContext context) =>
+        {
+            if (access.Remove(sid, GetCaller(context)) is { } entry) RecordAccess(context, entry.Name, "Removed their access");
+            return Results.NoContent();
+        }).Needs(Permission.Access);
+        api.MapPost("/roles", (Role role, HttpContext context) =>
+        {
+            (role, var change) = access.SaveRole(role, GetCaller(context));
+            RecordAccess(context, $"{role.Name} role", change);
+            return role;
+        }).Needs(Permission.Access);
+        api.MapDelete("/roles/{id}", (string id, HttpContext context) =>
+        {
+            if (access.RemoveRole(id, GetCaller(context)) is { } role) RecordAccess(context, $"{role.Name} role", "Removed");
+            return Results.NoContent();
+        }).Needs(Permission.Access);
+        api.MapGet("/accounts", (string? search) => FindAccounts(search ?? "", directory)).Needs(Permission.Access);
+
+        void RecordAccess(HttpContext context, string subject, string change)
+        {
+            if (change == "") return;
+            store.AddChange(GetUser(context), ChangeArea.Access, subject, change);
+            updates.Changed();
+        }
 
         // Uses the spelling an existing group has, so "browsers" doesn't end up next to "Browsers".
         // Ignores the items being moved, so correcting a group's capital letters works.
@@ -308,6 +349,31 @@ public static class ServerHost
             if (store.GetSchedules().Any(s => s.Kind == kind && s.ItemId == id && s.State != ScheduleState.Ended))
                 throw new ServerException($"This {kind.ToString().ToLowerInvariant()} has a scheduled deployment. "
                     + "Remove that first, on the Scheduled page.");
+        }
+    }
+
+    /// <summary>Also takes a full account name, such as PC\ann, for when Active Directory doesn't have it.</summary>
+    private static AccountMatch[] FindAccounts(string text, IComputerDirectory directory)
+    {
+        AccountMatch? exact = null;
+        try
+        {
+            var sid = (SecurityIdentifier)new NTAccount(text.Trim()).Translate(typeof(SecurityIdentifier));
+            var name = sid.Translate(typeof(NTAccount)).Value;
+            exact = new(sid.Value, name, name[(name.IndexOf('\\') + 1)..], false, "");
+        }
+        catch (SystemException)
+        {
+            // Usually only part of a name.
+        }
+        try
+        {
+            var found = directory.FindAccounts(text);
+            return exact is null || found.Any(f => f.Sid == exact.Sid) ? found : [exact, .. found];
+        }
+        catch (DirectoryException) when (exact is not null)
+        {
+            return [exact];
         }
     }
 
@@ -398,48 +464,77 @@ public static class ServerHost
         }
         catch (Exception ex) when (!context.Response.HasStarted)
         {
-            var isExpected = ex is ServerException or CatalogException or DirectoryException;
+            var isExpected = ex is ServerException or CatalogException or DirectoryException or ForbiddenException;
             if (!isExpected)
                 context.RequestServices.GetRequiredService<ILogger<Runs>>().LogError(ex, "{Path} failed", context.Request.Path);
-            context.Response.StatusCode = isExpected ? StatusCodes.Status400BadRequest : StatusCodes.Status500InternalServerError;
+            context.Response.StatusCode = ex is ForbiddenException ? StatusCodes.Status403Forbidden : isExpected ? StatusCodes.Status400BadRequest : StatusCodes.Status500InternalServerError;
             await context.Response.WriteAsync(isExpected ? ex.Message : $"The server had a problem: {ex.Message}");
         }
     }
 
-    private static async Task CheckCallerAsync(HttpContext context, RequestDelegate next)
+    private static async Task CheckCallerAsync(HttpContext context, RequestDelegate next, Func<NamedPipeServerStream, Caller> identify)
     {
-        if (!GetCaller(context).IsWeakSignIn)
+        var caller = Identify(context, identify);
+        if (caller.IsWeakSignIn)
         {
-            await next(context);
+            await RefuseAsync("The server only accepts Kerberos sign-ins, but Windows used NTLM. "
+                + "Connect using the server's name instead of its IP address, from an account in the same domain.");
             return;
         }
-        context.Response.StatusCode = StatusCodes.Status403Forbidden;
-        await context.Response.WriteAsync("The server only accepts Kerberos sign-ins, but Windows used NTLM. "
-            + "Connect using the server's name instead of its IP address, from an account in the same domain.");
+        // Looked up every time, so a change applies right away.
+        if (context.RequestServices.GetRequiredService<AccessList>().GetGrant(caller) is not { } grant)
+        {
+            await RefuseAsync($"{caller.Name} doesn't have access to this server. Someone who can choose who has access can add you.");
+            return;
+        }
+        context.Items[typeof(Grant)] = grant;
+        if (context.GetEndpoint() is { } endpoint)
+        {
+            // Refuses anything that doesn't say what it needs, so forgetting to is safe.
+            var needed = endpoint.Metadata.GetMetadata<NeededPermission>() ?? throw new InvalidOperationException("This doesn't say who can use it.");
+            if (needed.Permission is { } permission) Demand(context, permission);
+        }
+        await next(context);
+
+        Task RefuseAsync(string message)
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return context.Response.WriteAsync(message);
+        }
     }
+
+    private static void Demand(HttpContext context, Permission permission)
+    {
+        var grant = GetGrant(context);
+        if (!grant.Permissions.Contains(permission))
+            throw new ForbiddenException($"Your role ({string.Join(", ", grant.Roles)}) doesn't allow this: {Role.Describe(permission).ToLowerInvariant()}.");
+    }
+
+    private static Grant GetGrant(HttpContext context) => (Grant)context.Items[typeof(Grant)]!;
 
     private static string GetUser(HttpContext context) => GetCaller(context).Name;
 
+    private static Caller GetCaller(HttpContext context) =>
+        (Caller)context.Features.GetRequiredFeature<IConnectionItemsFeature>().Items[typeof(Caller)]!;
+
+    private sealed class ForbiddenException(string message) : Exception(message);
+
     /// <summary>Who is at the other end of the pipe, which can't change while it's connected.</summary>
-    private static Caller GetCaller(HttpContext context)
+    private static Caller Identify(HttpContext context, Func<NamedPipeServerStream, Caller> identify)
     {
         var items = context.Features.GetRequiredFeature<IConnectionItemsFeature>().Items;
         if (items.TryGetValue(typeof(Caller), out var known) && known is Caller caller) return caller;
-        caller = PipeClient.Identify(context.Features.GetRequiredFeature<IConnectionNamedPipeFeature>().NamedPipe);
+        caller = identify(context.Features.GetRequiredFeature<IConnectionNamedPipeFeature>().NamedPipe);
         items[typeof(Caller)] = caller;
         return caller;
     }
+}
 
-    internal static PipeSecurity CreateSecurity(IEnumerable<SecurityIdentifier> allowed, bool allowRemote)
-    {
-        var security = new PipeSecurity();
-        // Windows lets other PCs open pipes unless told otherwise.
-        if (!allowRemote)
-            security.AddAccessRule(new(new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
-                PipeAccessRights.FullControl, AccessControlType.Deny));
-        security.AddAccessRule(new(WindowsIdentity.GetCurrent().User!, PipeAccessRights.FullControl, AccessControlType.Allow));
-        foreach (var sid in allowed.Append(new(WellKnownSidType.BuiltinAdministratorsSid, null)))
-            security.AddAccessRule(new(sid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
-        return security;
-    }
+/// <param name="Permission">Null if any role is enough.</param>
+internal sealed record NeededPermission(Permission? Permission);
+
+internal static class PermissionExtensions
+{
+    public static void Needs(this RouteHandlerBuilder endpoint, Permission permission) => endpoint.WithMetadata(new NeededPermission(permission));
+    public static void NeedsAnyRole(this RouteHandlerBuilder endpoint) => endpoint.WithMetadata(new NeededPermission(null));
 }

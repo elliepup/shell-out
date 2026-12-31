@@ -252,7 +252,7 @@ public sealed class HistoryList(Action needsLoad) : ActivityList<HistoryEntry, H
 }
 
 public sealed class ChangeList(Action needsLoad) : ActivityList<Change, ChangeRow, ChangeArea>(needsLoad,
-    ("All", null), ("Packages", ChangeArea.Package), ("Sequences", ChangeArea.Sequence), ("Schedules", ChangeArea.Schedule),
+    ("All", null), ("Packages", ChangeArea.Package), ("Sequences", ChangeArea.Sequence), ("Schedules", ChangeArea.Schedule), ("Access", ChangeArea.Access),
     ("Computer groups", ChangeArea.ComputerGroup), ("Settings", ChangeArea.Settings))
 {
     protected override Task<ActivityPage<Change, ChangeArea>> GetAsync(ServerClient server) =>

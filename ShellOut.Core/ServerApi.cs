@@ -7,7 +7,7 @@ namespace ShellOut.Core;
 public static class ServerApi
 {
     /// <summary>Raise this when a change would confuse an older app or server.</summary>
-    public const int Version = 12;
+    public const int Version = 13;
     public const string PipeName = "ShellOut";
 
     public static readonly JsonSerializerOptions Json = Configure(new(JsonSerializerDefaults.Web));
@@ -24,7 +24,13 @@ public static class ServerApi
 /// <param name="Account">The Windows account that deployments use.</param>
 /// <param name="Run">The deployment that was asked for, or the latest one.</param>
 public sealed record ServerState(int ApiVersion, string Account, long PackagesRevision, long HistoryRevision,
-    long SchedulesRevision, DateTimeOffset? UpdatesCheckedAt, bool IsCheckingUpdates, string? UpdateError, RunState? Run);
+    long SchedulesRevision, DateTimeOffset? UpdatesCheckedAt, bool IsCheckingUpdates, string? UpdateError, RunState? Run)
+{
+    /// <summary>What the person asking can do.</summary>
+    public Permission[] Permissions { get; init; } = [];
+    /// <summary>The names of their roles.</summary>
+    public string[] Roles { get; init; } = [];
+}
 
 /// <param name="WebError">Why the package's web page couldn't be checked, if it couldn't.</param>
 public sealed record PackageState(Package Package, UpdateStatus Update, string? WebError);
