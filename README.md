@@ -26,11 +26,27 @@ On a new server, there are two more things to do:
    .\ShellOut.Server.exe allow "DOMAIN\Shell Out Admins"
    ```
 
-Then restart the service. **Anyone you allow can run software as SYSTEM on every PC the server can manage.** A new group
+Then restart the service. From then on, they can give other people access in the app, on the **Access** page. A new group
 membership only counts after signing out and in again.
 
 Both can be installed silently: `msiexec /i ShellOut-Server-1.0.0.msi /qn ALLOW="DOMAIN\Shell Out Admins"`. If setup
 fails, add `/l*v install.log` to see why.
+
+## Choose who can do what
+
+On the **Access** page, give people or Active Directory groups a role. Changes apply right away.
+
+- **Viewer** can see everything, including scripts and logs, but not change anything.
+- **Operator** can also deploy, schedule, and manage groups of PCs, using the packages and sequences that are there.
+- **Admin** can do everything.
+- To make your own, choose **Add role** and pick what it allows.
+
+**Someone who can edit packages or sequences, or choose who has access, is close to having full control.** What they change can
+run as SYSTEM on every PC the server can manage, even if they can't deploy it themselves.
+
+Administrators of the server's PC can always do everything, so you can't be locked out. They need to run the app with **Run as
+administrator**, or have a role as well. In a terminal, `ShellOut.Server.exe allow "DOMAIN\Help Desk" Operator` gives a role too, once you restart the service.
+If someone loses access, what they scheduled keeps running until someone removes it.
 
 ## Run several steps
 

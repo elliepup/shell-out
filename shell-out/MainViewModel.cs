@@ -300,6 +300,39 @@ public sealed class ComputerGroupRow(ComputerGroup group, bool isChosen, Action 
     }
 }
 
+/// <summary>What the person using the app can do. The server checks as well, so this only decides what to show.</summary>
+public sealed record Allowed(bool Deploy, bool Schedule, bool Groups, bool Packages, bool Sequences, bool Settings, bool Access)
+{
+    public static readonly Allowed Nothing = From([]);
+
+    public bool Start => Deploy || Schedule;
+    public bool OnlyLook => !Start;
+
+    public static Allowed From(Permission[] permissions) => new(permissions.Contains(Permission.Deploy), permissions.Contains(Permission.Schedule),
+        permissions.Contains(Permission.Groups), permissions.Contains(Permission.Packages), permissions.Contains(Permission.Sequences),
+        permissions.Contains(Permission.Settings), permissions.Contains(Permission.Access));
+}
+
+/// <summary>A person or group that can use the server, worded for display.</summary>
+public sealed class AccessRow(AccessEntry entry, Role? role)
+{
+    public AccessEntry Entry => entry;
+    public string Name { get; } = Friendly.Account(entry.Name);
+    public string Account => entry.Name;
+    public string RoleName { get; } = role?.Name ?? "No role";
+    public string RoleDescription { get; } = role?.Describe() ?? "Their role was removed, so they can't connect.";
+}
+
+/// <summary>A role, worded for display.</summary>
+public sealed class RoleRow(Role role, int uses)
+{
+    public Role Role => role;
+    public string Name => role.Name;
+    public string Description { get; } = role.Describe();
+    public string Uses { get; } = uses == 0 ? "Not used" : uses == 1 ? "Used once" : $"Used {uses} times";
+    public bool IsCustom => !role.IsBuiltIn;
+}
+
 /// <summary>A choice in a list, such as "30 minutes".</summary>
 public sealed record Choice(string Text, int Value);
 
@@ -318,6 +351,8 @@ public sealed class MainViewModel : Observable
     private string _computers = "", _summary = "", _updateMessage = "", _connectionMessage = "Connecting…", _accountMessage = "";
     private double _progress;
     private ServerOptions _options = new();
+    private Allowed _allowed = Allowed.Nothing;
+    private string _accessDescription = "";
     private DateTime _today = DateTime.Today;
     private bool _isConnected, _hasFailed, _isStarting, _isRunning, _force, _isChecking;
 
@@ -344,6 +379,36 @@ public sealed class MainViewModel : Observable
     public ChangeList Changes { get; }
     /// <summary>By name.</summary>
     public ObservableCollection<ComputerGroupRow> ComputerGroups { get; } = [];
+
+    /// <summary>Only loaded for people who can choose who has access.</summary>
+    public ObservableCollection<AccessRow> AccessRows { get; } = [];
+    public ObservableCollection<RoleRow> RoleRows { get; } = [];
+
+    public Allowed Allowed
+    {
+        get => _allowed;
+        private set
+        {
+            if (_allowed == value) return;
+            Set(ref _allowed, value);
+            foreach (var name in new[] { nameof(CanDeploy), nameof(CanSchedule), nameof(CanRetry), nameof(CanCancel), nameof(CanEditItem), nameof(SettingsHint) })
+                Notify(name);
+        }
+    }
+
+    /// <summary>Which roles the person has, and what those allow.</summary>
+    public string AccessDescription { get => _accessDescription; private set => Set(ref _accessDescription, value); }
+
+    public string SettingsHint => Allowed.Settings ? "Shared by everyone who uses this server. Each change is listed on the Changes page."
+        : "Shared by everyone who uses this server. Your role doesn't allow changing these.";
+
+    /// <summary>With nothing chosen, whether there's anything that could be edited.</summary>
+    public bool CanEditItem => SelectedRow?.ItemKind switch
+    {
+        ItemKind.Package => Allowed.Packages,
+        ItemKind.Sequence => Allowed.Sequences,
+        _ => Allowed.Packages || Allowed.Sequences
+    };
 
     public Choice[] ParallelChoices { get; } = [.. new[] { 1, 2, 4, 8, 16, 32 }.Select(n => new Choice(n == 1 ? "1 PC" : $"{n} PCs", n))];
     public Choice[] TimeoutChoices { get; } =
@@ -381,7 +446,7 @@ public sealed class MainViewModel : Observable
     public ItemRow? SelectedRow
     {
         get => _selectedRow;
-        set { Set(ref _selectedRow, value); Notify(nameof(HasSelection)); Notify(nameof(CanDeploy)); Notify(nameof(CanSchedule)); }
+        set { Set(ref _selectedRow, value); Notify(nameof(HasSelection)); Notify(nameof(CanEditItem)); Notify(nameof(CanDeploy)); Notify(nameof(CanSchedule)); }
     }
 
     /// <summary>Filters the list of packages and sequences.</summary>
@@ -438,11 +503,13 @@ public sealed class MainViewModel : Observable
 
     public bool IsIdle => !IsRunning && !IsStarting;
     public bool HasSelection => SelectedRow is not null;
-    public bool CanDeploy => IsIdle && CanSchedule;
-    public bool CanSchedule => HasSelection && (KnownComputers.Length > 0 || ChosenGroups.Length > 0);
+    private bool HasTargets => HasSelection && (KnownComputers.Length > 0 || ChosenGroups.Length > 0);
+    public bool CanDeploy => IsIdle && HasTargets && Allowed.Deploy;
+    public bool CanSchedule => HasTargets && Allowed.Schedule;
+    public bool CanCancel => IsRunning && Allowed.Deploy;
 
     /// <summary>Leaves out PCs with an unknown result, because their installer may still be running.</summary>
-    public bool CanRetry => IsIdle && Targets.Any(t => t.State == TargetState.Failure);
+    public bool CanRetry => Allowed.Deploy && IsIdle && Targets.Any(t => t.State == TargetState.Failure);
 
     /// <summary>Shows how many PCs will be affected before you commit.</summary>
     public string DeployLabel => (KnownComputers.Length == 0 ? "_Deploy" : $"_Deploy to {Friendly.Count(KnownComputers.Length)}")
@@ -469,6 +536,9 @@ public sealed class MainViewModel : Observable
             _server = client;
             _runId = null;
             _packagesRevision = _historyRevision = _schedulesRevision = 0;
+            Allowed = Allowed.Nothing;
+            AccessRows.Clear();
+            RoleRows.Clear();
             Items.Clear();
             Targets.Clear();
             History.Reset();
@@ -507,6 +577,10 @@ public sealed class MainViewModel : Observable
         try
         {
             var state = await _server.GetStateAsync(_runId);
+            var allowed = Allowed.From(state.Permissions);
+            if (allowed.Access && (!Allowed.Access || state.PackagesRevision != _packagesRevision)) ShowAccess(await _server.GetAccessAsync());
+            Allowed = allowed;
+            AccessDescription = $"{string.Join(" and ", state.Roles)}. {new Role("", "", state.Permissions).Describe()}";
             // Load the lists again after midnight, or "Today" would be wrong.
             var isNewDay = _today != DateTime.Today;
             if (isNewDay) (_today, _historyRevision, _schedulesRevision) = (DateTime.Today, -1, -1);
@@ -662,6 +736,26 @@ public sealed class MainViewModel : Observable
             Notify(name);
     }
 
+    private void ShowAccess(AccessState access)
+    {
+        AccessRows.Clear();
+        foreach (var entry in access.Entries) AccessRows.Add(new(entry, access.Roles.FirstOrDefault(r => r.Id == entry.RoleId)));
+        RoleRows.Clear();
+        foreach (var role in access.Roles) RoleRows.Add(new(role, access.Entries.Count(e => e.RoleId == role.Id)));
+    }
+
+    public async Task RemoveAccessAsync(AccessEntry entry)
+    {
+        await _server.RemoveAccessAsync(entry.Sid);
+        await RefreshAsync();
+    }
+
+    public async Task RemoveRoleAsync(Role role)
+    {
+        await _server.RemoveRoleAsync(role.Id);
+        await RefreshAsync();
+    }
+
     private void ShowComputerGroups(ComputerGroup[] groups)
     {
         var chosen = ChosenGroupIds;
@@ -673,6 +767,7 @@ public sealed class MainViewModel : Observable
     private void NotifyRunning()
     {
         Notify(nameof(IsIdle));
+        Notify(nameof(CanCancel));
         Notify(nameof(CanDeploy));
         Notify(nameof(CanRetry));
     }

@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Security.Principal;
 using Microsoft.Extensions.Hosting.WindowsServices;
 using ShellOut.Core;
 using ShellOut.Server;
@@ -9,8 +8,8 @@ const string usage = """
 
     ShellOut.Server install [--from <folder>]   Installs or updates the Windows service. The first time, it copies
                                                 your packages and history, or those in another data folder.
-    ShellOut.Server allow <account>             Lets an account or group connect. They'll be able to run software as
-                                                SYSTEM on every PC the server can manage.
+    ShellOut.Server allow <account> [role]      Lets an account or group connect. Without a role, they're an Admin,
+                                                who can run anything as SYSTEM on every PC the server can manage.
     ShellOut.Server remote on|off               Lets the same accounts connect from other PCs, or stops them.
     ShellOut.Server uninstall                   Removes the service and keeps its data.
     ShellOut.Server                             Runs in this window, just for you, until you press Ctrl+C.
@@ -39,6 +38,9 @@ try
         case ["allow", var account]:
             ServiceSetup.Allow(account);
             return 0;
+        case ["allow", var account, var role]:
+            ServiceSetup.Allow(account, role);
+            return 0;
         case ["remote", "on" or "off"]:
             ServiceSetup.SetRemote(args[1] == "on");
             return 0;
@@ -61,9 +63,7 @@ static async Task RunAsync()
 {
     var isService = WindowsServiceHelpers.IsWindowsService();
     var data = isService ? DataFolder.ForService : DataFolder.ForCurrentUser;
-    var settings = isService ? ServerSettings.Read(data) : new([]);
-    await using var app = ServerHost.Build(data, ServerApi.PipeName,
-        settings.AllowedAccounts.Select(a => new SecurityIdentifier(a)), allowRemote: settings.AllowRemote);
+    await using var app = ServerHost.Build(data, ServerApi.PipeName);
     if (!isService) Console.WriteLine($"Using {data.Root}. Press Ctrl+C to stop.");
     await app.RunAsync();
 }

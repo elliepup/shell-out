@@ -119,6 +119,15 @@ public sealed class ServerClient(string computer = "", string pipeName = ServerA
     public Task<Schedule> AddScheduleAsync(ScheduleRequest request) =>
         SendAsync<Schedule>(HttpMethod.Post, "schedules", request, default);
 
+    public Task<AccessState> GetAccessAsync(CancellationToken cancel = default) => SendAsync<AccessState>(HttpMethod.Get, "access", null, cancel);
+    public Task<AccessEntry> SaveAccessAsync(AccessEntry entry) => SendAsync<AccessEntry>(HttpMethod.Post, "access", entry, default);
+    public Task RemoveAccessAsync(string sid) => SendAsync(HttpMethod.Delete, $"access/{Uri.EscapeDataString(sid)}");
+    public Task<Role> SaveRoleAsync(Role role) => SendAsync<Role>(HttpMethod.Post, "roles", role, default);
+    public Task RemoveRoleAsync(string id) => SendAsync(HttpMethod.Delete, $"roles/{Uri.EscapeDataString(id)}");
+    /// <summary>Finds people and groups by part of their name.</summary>
+    public Task<AccountMatch[]> FindAccountsAsync(string text, CancellationToken cancel = default) =>
+        SendAsync<AccountMatch[]>(HttpMethod.Get, $"accounts?search={Uri.EscapeDataString(text)}", null, cancel);
+
     /// <summary>Changes a schedule that hasn't started. It always keeps the same package or sequence.</summary>
     public Task<Schedule> EditScheduleAsync(long id, ScheduleRequest request) =>
         SendAsync<Schedule>(HttpMethod.Put, $"schedules/{id}", request, default);
@@ -272,8 +281,8 @@ public sealed class ServerClient(string computer = "", string pipeName = ServerA
                 HttpRequestException { InnerException: TimeoutException } => $"The Shell Out server isn't running on {Place}.",
                 HttpRequestException { InnerException: UnauthorizedAccessException } =>
                     $@"{Environment.UserDomainName}\{Environment.UserName} isn't allowed to use the Shell Out server on {Place}."
-                    + (computer == "" ? " To allow it, run ShellOut.Server.exe allow as an administrator, then restart the service."
-                        : " Its administrator can check the allowed accounts and that remote connections are on."),
+                    + (computer == "" ? " Someone who can choose who has access can add you, or see the README to do it as an administrator."
+                        : " Its administrator can check who has access and that remote connections are on."),
                 OperationCanceledException => "The Shell Out server took too long to respond.",
                 HttpRequestException => $"Lost the connection to the Shell Out server: {ex.Message}",
                 _ => ex.Message

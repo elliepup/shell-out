@@ -5,22 +5,54 @@ using System.Security.Principal;
 using System.ServiceProcess;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using ShellOut.Core;
 
 namespace ShellOut.Server;
 
-/// <param name="AllowedAccounts">Security IDs of accounts that can connect without being administrators.</param>
+/// <param name="AllowedAccounts">From versions without roles. They could do everything.</param>
 /// <param name="AllowRemote">Whether they can connect from other PCs.</param>
-public sealed record ServerSettings(string[] AllowedAccounts, bool AllowRemote = false)
+public sealed record ServerSettings(string[]? AllowedAccounts = null, bool AllowRemote = false)
 {
+    /// <summary>Who can connect, without being an administrator of this PC.</summary>
+    public AccessEntry[]? Access { get; init; }
+    /// <summary>Custom ones.</summary>
+    public Role[] Roles { get; init; } = [];
+
+    [JsonIgnore]
+    public AccessEntry[] Entries => Access ?? [.. (AllowedAccounts ?? []).Select(a => CreateEntry(new(a), Role.Admin.Id))];
+
+    public Role? FindRole(string id) => Role.BuiltIn.Concat(Roles).FirstOrDefault(r => r.Id == id);
+
     public static ServerSettings Read(DataFolder data) => File.Exists(data.Settings)
         ? JsonSerializer.Deserialize<ServerSettings>(File.ReadAllText(data.Settings), ServerApi.Json)!
-        : new([]);
+        : new();
 
-    public void Save(DataFolder data) => File.WriteAllText(data.Settings, JsonSerializer.Serialize(this, ServerApi.Json));
+    public void Save(DataFolder data)
+    {
+        // Replaced in one go, because the server may be reading it.
+        var temporary = data.Settings + ".tmp";
+        File.WriteAllText(temporary, JsonSerializer.Serialize(this with { AllowedAccounts = null, Access = Entries }, ServerApi.Json));
+        File.Move(temporary, data.Settings, overwrite: true);
+    }
 
-    public ServerSettings Allow(SecurityIdentifier account) =>
-        this with { AllowedAccounts = [.. AllowedAccounts.Union([account.Value])] };
+    /// <summary>Gives an account or group a role, or changes it.</summary>
+    public ServerSettings Allow(SecurityIdentifier account, string? roleId = null) =>
+        this with { Access = [.. Entries.Where(e => e.Sid != account.Value), CreateEntry(account, roleId ?? Role.Admin.Id)] };
+
+    private static AccessEntry CreateEntry(SecurityIdentifier account, string roleId)
+    {
+        var name = account.Value;
+        try
+        {
+            name = account.Translate(typeof(NTAccount)).Value;
+        }
+        catch (SystemException)
+        {
+            // It was deleted, or the domain can't be reached.
+        }
+        return new(account.Value, name, false, roleId);
+    }
 }
 
 /// <summary>A setup step failed. The message is meant for the user.</summary>
@@ -119,12 +151,17 @@ public static class ServiceSetup
         RunSc("delete", ServiceName);
     }
 
-    public static void Allow(string account)
+    /// <param name="role">The name of a role, or null for Admin.</param>
+    public static void Allow(string account, string? role = null)
     {
         RequireAdministrator();
         if (!Exists()) throw new SetupException("Install the Shell Out server first.");
-        ServerSettings.Read(DataFolder.ForService).Allow(FindAccount(account)).Save(DataFolder.ForService);
-        Console.WriteLine($"{account} can use the server once you restart the Shell Out Server service.");
+        var settings = ServerSettings.Read(DataFolder.ForService);
+        var chosen = role is null ? Role.Admin
+            : Role.BuiltIn.Concat(settings.Roles).FirstOrDefault(r => r.Name.Equals(role, StringComparison.OrdinalIgnoreCase))
+                ?? throw new SetupException($"There's no role called {role}. Choose from {string.Join(", ", Role.BuiltIn.Concat(settings.Roles).Select(r => r.Name))}.");
+        settings.Allow(FindAccount(account), chosen.Id).Save(DataFolder.ForService);
+        Console.WriteLine($"{account} can use the server as {chosen.Name} once you restart the Shell Out Server service.");
     }
 
     private static SecurityIdentifier FindAccount(string account)

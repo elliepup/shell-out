@@ -46,7 +46,7 @@ public sealed class SchedulerTests : IAsyncLifetime
 
     private async Task StartAsync()
     {
-        _server = ServerHost.Build(new(Path.Combine(_folder.FullName, "server")), _pipe, [], async (request, _, cancel) =>
+        _server = ServerHost.Build(new(Path.Combine(_folder.FullName, "server")), _pipe, async (request, _, cancel) =>
         {
             if (_off.ContainsKey(request.Computer)) throw new DeployException("off") { IsOffline = true };
             if (request.Computer == "BROKEN") throw new DeployException("access denied");

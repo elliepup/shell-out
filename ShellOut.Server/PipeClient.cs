@@ -6,12 +6,15 @@ using Microsoft.Win32.SafeHandles;
 
 namespace ShellOut.Server;
 
+/// <param name="Sids">Their own security ID, and those of the groups they're in.</param>
+/// <param name="IsAdministrator">Of the server's PC, or running the server themselves.</param>
 /// <param name="IsWeakSignIn">Connected from another PC using NTLM, which can be forged in ways Kerberos can't.</param>
-internal sealed record Caller(string Name, bool IsWeakSignIn);
+public sealed record Caller(string Name, string[] Sids, bool IsAdministrator, bool IsWeakSignIn);
 
 /// <summary>Finds out which Windows account is at the other end of a pipe.</summary>
 internal static class PipeClient
 {
+    private const string Administrators = "S-1-5-32-544";
     private const uint TokenQuery = 0x8;
     private const nint CurrentThread = -2;
 
@@ -40,7 +43,10 @@ internal static class PipeClient
         {
             if (!opened) throw new Win32Exception(error);
             using var identity = new WindowsIdentity(token.DangerousGetHandle());
-            return new(identity.Name, IsWeakSignIn(identity.Groups!.Select(g => g.Value)));
+            // Leaves out groups that Windows has turned off, such as Administrators without elevation.
+            string[] sids = [identity.User!.Value, .. identity.Groups!.Select(g => g.Value)];
+            using var server = WindowsIdentity.GetCurrent();
+            return new(identity.Name, sids, sids.Contains(Administrators) || identity.User == server.User, IsWeakSignIn(sids));
         }
     }
 

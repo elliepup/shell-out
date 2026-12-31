@@ -23,6 +23,14 @@ internal sealed class FakeDirectory : IComputerDirectory
         return Computers;
     }
 
+    public static readonly AccountMatch HelpDesk = new("S-1-5-32-551", @"BUILTIN\Backup Operators", "Help Desk", true, "example.com/Groups");
+
+    public AccountMatch[] FindAccounts(string text)
+    {
+        Check();
+        return HelpDesk.Name.Contains(text, StringComparison.OrdinalIgnoreCase) ? [HelpDesk] : [];
+    }
+
     private void Check()
     {
         if (IsDown) throw new DirectoryException("The server couldn't look that up in Active Directory: down", new InvalidOperationException());

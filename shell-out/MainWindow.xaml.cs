@@ -40,6 +40,8 @@ public partial class MainWindow : AppWindow
         _model.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(MainViewModel.ItemSearch)) FilterItems();
+            // The page is about to disappear.
+            if (e.PropertyName == nameof(MainViewModel.Allowed) && !_model.Allowed.Access && Tabs.SelectedItem == AccessTab) Tabs.SelectedIndex = 0;
             if (e.PropertyName == nameof(MainViewModel.Summary))
                 UIElementAutomationPeer.CreatePeerForElement(SummaryText)
                     ?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
@@ -80,6 +82,59 @@ public partial class MainWindow : AppWindow
     private void OnMoreChanges(object sender, RoutedEventArgs e) => _model.Changes.ShowMore();
 
     private void OnSeeHistory(object sender, RoutedEventArgs e) => Tabs.SelectedItem = HistoryTab;
+
+    private void OnItemMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        var context = (e.OriginalSource as FrameworkElement)?.DataContext;
+        e.Handled = context switch
+        {
+            ItemRow { ItemKind: ItemKind.Package } => !_model.Allowed.Packages,
+            ItemRow => !_model.Allowed.Sequences,
+            // Renaming a group moves everything in it.
+            CollectionViewGroup group => group.Items.OfType<ItemRow>().Any(i => !(i.ItemKind == ItemKind.Package ? _model.Allowed.Packages : _model.Allowed.Sequences)),
+            _ => false
+        };
+    }
+
+    private async void OnAddAccess(object sender, RoutedEventArgs e) => await EditAccessAsync(null);
+
+    private async void OnEditAccess(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is AccessRow { Entry: var entry }) await EditAccessAsync(entry);
+    }
+
+    private async Task EditAccessAsync(AccessEntry? entry)
+    {
+        var dialog = new AccessWindow(entry, [.. _model.RoleRows.Select(r => r.Role)], _model.Server) { Owner = this };
+        if (dialog.ShowDialog() == true) await _model.RefreshAsync();
+    }
+
+    private async void OnRemoveAccess(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not AccessRow { Entry: var entry }) return;
+        if (MessageWindow.Ask(this, $"Remove access for {entry.Name}?",
+                "They can't use the server anymore, unless another entry includes them. Deployments they scheduled keep running.", "Remove"))
+            await TryAsync(() => _model.RemoveAccessAsync(entry));
+    }
+
+    private async void OnAddRole(object sender, RoutedEventArgs e) => await EditRoleAsync(new("", "", []));
+
+    private async void OnEditRole(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is RoleRow { IsCustom: true, Role: var role }) await EditRoleAsync(role);
+    }
+
+    private async Task EditRoleAsync(Role role)
+    {
+        if (new RoleWindow(role, _model.Server) { Owner = this }.ShowDialog() == true) await _model.RefreshAsync();
+    }
+
+    private async void OnRemoveRole(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not RoleRow { IsCustom: true, Role: var role }) return;
+        if (MessageWindow.Ask(this, $"Remove the {role.Name} role?", "Nobody can be given it anymore.", "Remove"))
+            await TryAsync(() => _model.RemoveRoleAsync(role));
+    }
 
     private async void OnMoveToGroup(object sender, RoutedEventArgs e)
     {
@@ -314,12 +369,12 @@ public partial class MainWindow : AppWindow
 
     private async void OnDrop(object sender, DragEventArgs e)
     {
-        if (DroppedInstaller(e) is { } path)
+        if (_model.Allowed.Packages && DroppedInstaller(e) is { } path)
             await EditPackageAsync(new Package(0, Path.GetFileNameWithoutExtension(path), "", ""), path);
     }
 
     private string? DroppedInstaller(DragEventArgs e) =>
-        _model.IsConnected && e.Data.GetData(DataFormats.FileDrop) is string[] and [var path]
+        _model.IsConnected && _model.Allowed.Packages && e.Data.GetData(DataFormats.FileDrop) is string[] and [var path]
         && InstallerType.IsSupported(path) ? path : null;
 
     private async void OnOpenLog(object sender, RoutedEventArgs e) =>
