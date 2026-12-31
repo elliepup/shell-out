@@ -15,19 +15,20 @@ namespace shell_out;
 public sealed class StepRow : Observable
 {
     // For XAML, which can't mix these with the enum's own names.
-    public const StepKind Script = StepKind.Script, Package = StepKind.Package, Wait = StepKind.Wait;
+    public const StepKind Script = StepKind.Script, Package = StepKind.Package, Wait = StepKind.Wait, Restart = StepKind.Restart;
 
     private readonly SequenceStep _step;
     private readonly Func<long, string?> _getPackageName;
-    private string _name, _waitText;
+    private string _name, _waitText, _warnText;
     private long _packageId;
-    private bool _alwaysRun;
+    private bool _alwaysRun, _onlyIfNeeded;
     private int _number;
 
     public StepRow(SequenceStep step, Func<long, string?> getPackageName)
     {
         (_step, _getPackageName) = (step, getPackageName);
         (_name, _packageId, _alwaysRun, _waitText) = (step.Name, step.PackageId, step.AlwaysRun, step.WaitSeconds.ToString());
+        (_warnText, _onlyIfNeeded) = (step.WarnMinutes.ToString(), step.OnlyIfNeeded);
         Document = new(step.Script);
     }
 
@@ -37,17 +38,21 @@ public sealed class StepRow : Observable
     public string Name { get => _name; set { Set(ref _name, value); Notify(nameof(Title)); } }
     public long PackageId { get => _packageId; set { Set(ref _packageId, value); Notify(nameof(Title)); } }
     public string WaitText { get => _waitText; set { Set(ref _waitText, value); Notify(nameof(Title)); } }
+    public string WarnText { get => _warnText; set => Set(ref _warnText, value); }
+    public bool OnlyIfNeeded { get => _onlyIfNeeded; set { Set(ref _onlyIfNeeded, value); Notify(nameof(Title)); } }
     public bool AlwaysRun { get => _alwaysRun; set { Set(ref _alwaysRun, value); Notify(nameof(Detail)); } }
     public bool IsScript => _step.Kind == Script;
     public bool IsPackage => _step.Kind == Package;
     public bool IsWait => _step.Kind == Wait;
+    public bool IsRestart => _step.Kind == Restart;
     public string Title => ToStep().GetTitle(_getPackageName(PackageId));
-    public string Detail => (IsScript ? "PowerShell" : IsPackage ? "Package" : "Wait") + (AlwaysRun ? " \u00b7 always runs" : "");
+    public string Detail => (IsScript ? "PowerShell" : IsPackage ? "Package" : IsRestart ? "Restart" : "Wait") + (AlwaysRun ? " \u00b7 always runs" : "");
 
     public SequenceStep ToStep() => _step with
     {
         Name = Name.Trim(), Script = Document.Text, PackageId = PackageId, AlwaysRun = AlwaysRun,
-        WaitSeconds = int.TryParse(WaitText, out var seconds) ? seconds : 0
+        WaitSeconds = int.TryParse(WaitText, out var seconds) ? seconds : 0,
+        WarnMinutes = int.TryParse(WarnText, out var minutes) ? minutes : -1, OnlyIfNeeded = OnlyIfNeeded
     };
 }
 
@@ -159,7 +164,7 @@ public partial class SequenceWindow : AppWindow
         Renumber();
         StepList.SelectedItem = row;
         // After the menu has closed and the fields are showing.
-        Dispatcher.BeginInvoke(() => (row.IsScript ? Editor : row.IsPackage ? PackageBox : (Control)WaitBox).Focus(), DispatcherPriority.Input);
+        Dispatcher.BeginInvoke(() => (row.IsScript ? Editor : row.IsPackage ? PackageBox : row.IsRestart ? WarnBox : (Control)WaitBox).Focus(), DispatcherPriority.Input);
     }
 
     private void OnRemoveStep(object sender, RoutedEventArgs e)

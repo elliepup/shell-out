@@ -7,7 +7,7 @@ namespace ShellOut.Core;
 public static class ServerApi
 {
     /// <summary>Raise this when a change would confuse an older app or server.</summary>
-    public const int Version = 8;
+    public const int Version = 9;
     public const string PipeName = "ShellOut";
 
     public static readonly JsonSerializerOptions Json = Configure(new(JsonSerializerDefaults.Web));
@@ -50,7 +50,7 @@ public sealed record ComputersRequest(long[] GroupIds, string[] Computers);
 public sealed record RunState(long Id, string Name, bool IsFinished, RunTarget[] Targets);
 
 /// <param name="Progress">Null while waiting for its turn.</param>
-/// <param name="InstallSeconds">How long the installer, script, or wait has been running.</param>
+/// <param name="InstallSeconds">How long the installer, script, wait, or restart has been running.</param>
 public sealed record RunTarget(string Computer, DeployProgress? Progress, double InstallSeconds, DeployResult? Result);
 
 /// <param name="CurrentInstaller">The package's installer now, to compare who signed it.</param>

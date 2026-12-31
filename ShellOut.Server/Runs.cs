@@ -133,7 +133,8 @@ public sealed class Runs(Store store, BatchDeployer deployer) : IHostedService
                 var target = _targets.First(t => t.Computer == update.Computer);
                 if (update.Progress is { } progress)
                 {
-                    if (progress.Stage is DeployStage.Install or DeployStage.Script or DeployStage.Wait) target.Installing.Restart();
+                    if (progress.Stage is DeployStage.Install or DeployStage.Script or DeployStage.Wait
+                        or DeployStage.Warn or DeployStage.Restart) target.Installing.Restart();
                     else target.Installing.Reset();
                     target.Progress = progress;
                 }

@@ -1,6 +1,6 @@
 namespace ShellOut.Core;
 
-public enum DeployStage { Connect, Check, Copy, Install, CleanUp, Script, Wait }
+public enum DeployStage { Connect, Check, Copy, Install, CleanUp, Script, Wait, Warn, Restart }
 
 /// <param name="Fraction">0 to 1 when the stage can measure its progress, otherwise null.</param>
 /// <param name="Step">Which step of a sequence this is, or blank for a package by itself.</param>

@@ -54,6 +54,9 @@ internal static class SequenceChanges
             if (old.PackageId != step.PackageId)
                 lines.Add($"Package: {getPackageName(old.PackageId) ?? "(removed)"} \u2192 {getPackageName(step.PackageId) ?? "(removed)"}");
             if (old.WaitSeconds != step.WaitSeconds) lines.Add($"Wait: {old.WaitSeconds} seconds \u2192 {step.WaitSeconds} seconds");
+            if (old.WarnMinutes != step.WarnMinutes) lines.Add($"Warning before restarting: {old.WarnMinutes} minutes \u2192 {step.WarnMinutes} minutes");
+            if (old.OnlyIfNeeded != step.OnlyIfNeeded)
+                lines.Add(step.OnlyIfNeeded ? "Now only restarts if an earlier step needs it" : "Now always restarts");
             if (old.AlwaysRun != step.AlwaysRun)
                 lines.Add(step.AlwaysRun ? "Now runs even if an earlier step fails" : "No longer runs if an earlier step fails");
             if (old.Script != step.Script) lines.AddRange(CompareLines(Lines(old.Script), Lines(step.Script)));

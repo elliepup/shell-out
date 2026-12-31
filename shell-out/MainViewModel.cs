@@ -87,6 +87,8 @@ public sealed class TargetRow(string computer) : Observable
             DeployStage.Install => $@"Installing {TimeSpan.FromSeconds(target.InstallSeconds):m\:ss}",
             DeployStage.Script => $@"Running {TimeSpan.FromSeconds(target.InstallSeconds):m\:ss}",
             DeployStage.Wait => $@"Waiting {TimeSpan.FromSeconds(target.InstallSeconds):m\:ss}",
+            DeployStage.Warn => $@"Warning people {TimeSpan.FromSeconds(target.InstallSeconds):m\:ss}",
+            DeployStage.Restart => $@"Restarting {TimeSpan.FromSeconds(target.InstallSeconds):m\:ss}",
             _ => "Cleaning up"
         };
     }
