@@ -129,7 +129,7 @@ public sealed class Scheduler(Store store, Runs runs, ComputerGroups groups, Rea
                     store.AddOccurrence(occurrence with
                     {
                         State = ScheduleState.Ended, Note = "Skipped this time, because the one before was still running."
-                    }, next, []);
+                    }, next, earlier.Where(s => s.State == ScheduleState.Ended).Select(s => s.Id)); // One note is enough.
                 }
                 // Takes over from one that's still waiting for PCs, so the same PC isn't done twice at once.
                 else store.AddOccurrence(occurrence, next, earlier.Select(s => s.Id));
@@ -264,7 +264,7 @@ public sealed class Scheduler(Store store, Runs runs, ComputerGroups groups, Rea
         + string.Join(", ", GetTargets(schedule));
 
     private static string DescribeTime(Schedule schedule) => schedule.Repeat is { } repeat
-        ? $"{repeat.Describe()}, next on {schedule.StartAt.LocalDateTime:d}" : $"{schedule.StartAt.LocalDateTime:g}";
+        ? $"{repeat.Describe()}, next on {schedule.StartAt.LocalDateTime.ToString(repeat.EveryMinutes == 0 ? "d" : "g")}" : $"{schedule.StartAt.LocalDateTime:g}";
 
     private string[] GetTargets(Schedule schedule) =>
         [.. groups.GetNames(schedule.GroupIds).Select(n => $"the group {n}"), .. schedule.Computers];

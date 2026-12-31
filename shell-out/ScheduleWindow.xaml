@@ -50,7 +50,7 @@
             <Border x:Name="RepeatChoices" Margin="0,16,0,0" HorizontalAlignment="Left" Style="{StaticResource Segments}">
                 <StackPanel AutomationProperties.Name="Repeat" Orientation="Horizontal">
                     <RadioButton x:Name="OnceChoice" Checked="OnRepeatChosen" Content="Once" IsChecked="True" Style="{StaticResource Segment}" />
-                    <RadioButton x:Name="WeeklyChoice" Checked="OnRepeatChosen" Content="Every week" Style="{StaticResource Segment}" />
+                    <RadioButton x:Name="WeeklyChoice" Checked="OnRepeatChosen" Content="Repeat" Style="{StaticResource Segment}" />
                 </StackPanel>
             </Border>
             <StackPanel x:Name="DaysPanel" Margin="0,12,0,0" Visibility="Collapsed">
@@ -68,8 +68,23 @@
                     <DatePicker x:Name="DateBox" SelectedDateChanged="OnChanged" />
                 </StackPanel>
                 <StackPanel Grid.Column="2">
-                    <Label Content="_Time" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=TimeBox}" />
+                    <Label x:Name="TimeLabel" Content="_Time" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=TimeBox}" />
                     <TextBox x:Name="TimeBox" TextChanged="OnChanged" />
+                </StackPanel>
+            </Grid>
+            <Grid x:Name="AgainPanel" Margin="0,12,0,0" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition />
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <Label Content="_How often on those days" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=EveryList}" />
+                    <ComboBox x:Name="EveryList" HorizontalAlignment="Stretch" DisplayMemberPath="Text" SelectionChanged="OnChanged" />
+                </StackPanel>
+                <StackPanel x:Name="UntilPanel" Grid.Column="2" Visibility="Hidden">
+                    <Label Content="_Last time (optional)" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=UntilBox}" />
+                    <TextBox x:Name="UntilBox" TextChanged="OnChanged" />
                 </StackPanel>
             </Grid>
             <!-- Keeps its height, so nothing moves as the text changes. -->

@@ -778,7 +778,7 @@
                     <StackPanel Margin="0,0,0,20" DockPanel.Dock="Top">
                         <TextBlock Style="{StaticResource PageTitle}" Text="Scheduled" />
                         <TextBlock Margin="0,4,0,0" FontSize="13" Style="{StaticResource Hint}"
-                                   Text="The server starts these on time, even if nobody is signed in. Finished ones move to History, and weekly ones stay here." />
+                                   Text="The server starts these on time, even if nobody is signed in. Finished ones move to History, and repeating ones stay here." />
                     </StackPanel>
                     <Border Style="{StaticResource Card}">
                         <Grid>

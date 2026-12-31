@@ -252,7 +252,7 @@ public sealed class ScheduleRow(Schedule schedule, IReadOnlyList<ComputerGroup> 
 
     public string Status { get; } = schedule.State switch
     {
-        ScheduleState.Waiting => schedule.Repeat is null ? "Scheduled" : "Weekly",
+        ScheduleState.Waiting => schedule.Repeat is null ? "Scheduled" : "Repeats",
         ScheduleState.Running => "Deploying now",
         ScheduleState.Retrying => "Waiting for PCs",
         _ => "Needs attention"
