@@ -49,6 +49,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="GroupItem">
                         <StackPanel Margin="0,0,0,4">
+                            <Border x:Name="GroupLine" Height="1" Margin="10,2,16,6" Background="{DynamicResource Line}" />
                             <ToggleButton x:Name="Toggle" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" FocusVisualStyle="{StaticResource InnerFocusRing}" IsChecked="{Binding Name.IsExpanded}">
                                 <ToggleButton.Template>
                                     <ControlTemplate TargetType="ToggleButton">
@@ -75,6 +76,9 @@
                             <ItemsPresenter Visibility="{Binding Name.IsExpanded, Converter={StaticResource VisibleIfTrue}}" />
                         </StackPanel>
                         <ControlTemplate.Triggers>
+                            <DataTrigger Binding="{Binding RelativeSource={RelativeSource PreviousData}}" Value="{x:Null}">
+                                <Setter TargetName="GroupLine" Property="Visibility" Value="Collapsed" />
+                            </DataTrigger>
                             <DataTrigger Binding="{Binding Name.IsCustom}" Value="True">
                                 <Setter TargetName="Toggle" Property="ContextMenu" Value="{StaticResource GroupMenu}" />
                             </DataTrigger>
@@ -165,17 +169,22 @@
             <Setter Property="DockPanel.Dock" Value="Top" />
             <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource InnerFocusRing}" />
+            <Setter Property="Padding" Value="0" />
+            <!-- A top border separates it from the pages above. -->
+            <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TabItem">
-                        <Border x:Name="Row" Height="36" Margin="0,0,0,2" Padding="10,0" Background="Transparent"
-                                BorderBrush="Transparent" BorderThickness="1" CornerRadius="8"
-                                TextElement.Foreground="{TemplateBinding Foreground}">
-                            <DockPanel>
-                                <TextBlock Margin="0,1,11,0" Style="{StaticResource Icon}"
-                                           Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" />
-                                <ContentPresenter VerticalAlignment="Center" ContentSource="Header" />
-                            </DockPanel>
+                        <Border Padding="{TemplateBinding Padding}" BorderBrush="{DynamicResource Line}" BorderThickness="{TemplateBinding BorderThickness}">
+                            <Border x:Name="Row" Height="36" Margin="0,0,0,2" Padding="10,0" Background="Transparent"
+                                    BorderBrush="Transparent" BorderThickness="1" CornerRadius="8"
+                                    TextElement.Foreground="{TemplateBinding Foreground}">
+                                <DockPanel>
+                                    <TextBlock Margin="0,1,11,0" Style="{StaticResource Icon}"
+                                               Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" />
+                                    <ContentPresenter VerticalAlignment="Center" ContentSource="Header" />
+                                </DockPanel>
+                            </Border>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
@@ -868,7 +877,7 @@
                 </DockPanel>
             </TabItem>
 
-            <TabItem x:Name="HistoryTab" Header="History" Tag="&#xE81C;">
+            <TabItem x:Name="HistoryTab" Margin="0,6,0,0" Padding="0,8,0,0" BorderThickness="0,1,0,0" Header="History" Tag="&#xE81C;">
                 <DockPanel>
                     <StackPanel Margin="0,0,0,20" DockPanel.Dock="Top">
                         <TextBlock Style="{StaticResource PageTitle}" Text="History" />
@@ -996,7 +1005,7 @@
                 </DockPanel>
             </TabItem>
 
-            <TabItem Margin="0" DockPanel.Dock="Bottom" Header="Settings" Tag="&#xE713;">
+            <TabItem Margin="0" Padding="0,8,0,0" BorderThickness="0,1,0,0" DockPanel.Dock="Bottom" Header="Settings" Tag="&#xE713;">
                 <DockPanel>
                     <TextBlock Margin="0,0,0,20" DockPanel.Dock="Top" Style="{StaticResource PageTitle}" Text="Settings" />
                     <ScrollViewer Margin="0,0,-16,0" Padding="0,0,16,0" Focusable="False">
