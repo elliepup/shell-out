@@ -3,12 +3,15 @@ using System.Text;
 namespace ShellOut.Core;
 
 /// <summary>Runs a sequence's steps on one PC. A failure skips the rest, except steps marked to always run.</summary>
+/// <param name="getFolder">Finds a saved folder on the server from its ID.</param>
 /// <param name="deploy">Installs a package, turning any problem into a result.</param>
 internal sealed class SequenceRun(Sequence sequence, IReadOnlyDictionary<long, Package> packages, string computer,
     Func<Package, IProgress<DeployProgress>, CancellationToken, Task<DeployResult>> deploy, ScriptFunction runScript,
-    TimeSpan scriptTimeLimit, IProgress<DeployProgress> progress, RestartPace? pace = null)
+    TimeSpan scriptTimeLimit, IProgress<DeployProgress> progress, IFolderCopier copier, Func<string, string> getFolder, RestartPace? pace = null)
 {
     private readonly StringBuilder _log = new();
+    /// <summary>Temporary folders on the PC. They're needed until the end, and survive a restart.</summary>
+    private readonly List<string> _temporary = [];
 
     /// <summary>What happened, including everything the scripts wrote.</summary>
     public string Log => _log.ToString();
@@ -80,6 +83,15 @@ internal sealed class SequenceRun(Sequence sequence, IReadOnlyDictionary<long, P
                 notes.Add($"Step {i + 1}, {title}, still ran.");
         }
 
+        if (_temporary.Count > 0)
+        {
+            progress.Report(new(DeployStage.CleanUp));
+            _log.AppendLine();
+            foreach (var name in _temporary)
+                _log.AppendLine(await copier.RemoveAsync(computer, name) ? "Removed a temporary folder."
+                    : $"Couldn't remove {Deployer.GetTemporaryPath(name)}. Something may still be using it. A later deployment to this PC tries again.");
+        }
+
         if (failure is not null && needsRestart) notes.Add("The PC also needs a restart.");
         var final = failure ?? new DeployResult(
             needsRestart ? DeploymentStatus.RebootRequired : isUnconfirmed ? DeploymentStatus.Unconfirmed : DeploymentStatus.Succeeded,
@@ -112,14 +124,39 @@ internal sealed class SequenceRun(Sequence sequence, IReadOnlyDictionary<long, P
             case StepKind.Restart:
                 return await TryAsync(() => new PcRestart(computer, runScript, scriptTimeLimit, pace ?? RestartPace.Usual)
                     .RunAsync(step.WarnMinutes, stepProgress, cancel));
+            case StepKind.Copy:
+                return await TryAsync(() => CopyAsync(step, stepProgress, cancel));
             default:
                 return await TryAsync(() => RunScriptStepAsync(step, stepProgress, cancel));
         }
     }
 
+    private async Task<DeployResult> CopyAsync(SequenceStep step, IProgress<DeployProgress> stepProgress, CancellationToken cancel)
+    {
+        var source = getFolder(step.FolderId);
+        if (!Directory.Exists(source)) return new(DeploymentStatus.Failed, "The server no longer has that folder. Edit the sequence and choose it again.");
+        var destination = step.Destination.Trim();
+        var name = $"ShellOut-{Guid.NewGuid():N}";
+        // Added first, so it's removed even if copying stops partway.
+        if (destination == "") _temporary.Add(name);
+        try
+        {
+            await copier.CopyAsync(new(computer, source, name, destination), stepProgress, cancel);
+        }
+        catch (DeployException ex) when (ex.IsOffline)
+        {
+            _temporary.Remove(name); // It never got that far.
+            throw;
+        }
+        return new(DeploymentStatus.Succeeded, $"Copied {step.DescribeFolder()} to {(destination == "" ? Deployer.GetTemporaryPath(name) : destination)}.");
+    }
+
     private async Task<DeployResult> RunScriptStepAsync(SequenceStep step, IProgress<DeployProgress> stepProgress, CancellationToken cancel)
     {
-        var result = await runScript(new(computer, step.Script, scriptTimeLimit), stepProgress, cancel);
+        var result = await runScript(new(computer, step.Script, scriptTimeLimit)
+        {
+            StartIn = step.StartIn.Trim() is { Length: > 0 } folder ? folder : _temporary.Count > 0 ? Deployer.GetTemporaryPath(_temporary[^1]) : ""
+        }, stepProgress, cancel);
         if (result.Output != "") _log.AppendLine(result.Output);
         return result switch
         {

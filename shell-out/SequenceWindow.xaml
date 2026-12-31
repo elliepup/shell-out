@@ -57,6 +57,8 @@
                                     <ContextMenu>
                                         <MenuItem Click="OnAddStep" Header="Run _PowerShell" Tag="{x:Static local:StepRow.Script}" />
                                         <MenuItem Click="OnAddStep" Header="Install a pac_kage" Tag="{x:Static local:StepRow.Package}" />
+                                        <MenuItem Click="OnAddStep" Header="_Copy a folder" Tag="{x:Static local:StepRow.Copy}" />
+                                        <Separator />
                                         <MenuItem Click="OnAddStep" Header="_Wait" Tag="{x:Static local:StepRow.Wait}" />
                                         <MenuItem Click="OnAddStep" Header="_Restart the PC" Tag="{x:Static local:StepRow.Restart}" />
                                     </ContextMenu>
@@ -116,6 +118,13 @@
                                         </Button.ContextMenu>
                                     </Button>
                                 </DockPanel>
+                                <TextBlock DockPanel.Dock="Bottom" Style="{StaticResource Hint}"
+                                           Text="Leave blank to start in the last temporary folder copied before this step, if there is one." />
+                                <DockPanel Margin="0,10,0,0" DockPanel.Dock="Bottom">
+                                    <Label Margin="0,0,12,0" VerticalAlignment="Center" Content="Start _in (optional)" Style="{StaticResource FieldLabel}"
+                                           Target="{Binding ElementName=StartInBox}" />
+                                    <TextBox x:Name="StartInBox" Text="{Binding StartIn, UpdateSourceTrigger=PropertyChanged}" />
+                                </DockPanel>
                                 <DockPanel Height="20" Margin="0,6,0,0" DockPanel.Dock="Bottom">
                                     <TextBlock Margin="16,0,0,0" DockPanel.Dock="Right" Style="{StaticResource Hint}"
                                                Text="Runs as SYSTEM. Stops at the first error." TextWrapping="NoWrap" />
@@ -151,6 +160,24 @@
                                 <TextBox x:Name="WaitBox" Width="120" HorizontalAlignment="Left" MaxLength="4"
                                          Text="{Binding WaitText, UpdateSourceTrigger=PropertyChanged}" />
                                 <TextBlock Style="{StaticResource Hint}" Text="Up to 3600, which is an hour." />
+                            </StackPanel>
+
+                            <StackPanel Visibility="{Binding IsCopy, Converter={StaticResource VisibleIfTrue}, FallbackValue=Collapsed}">
+                                <Label Content="Folder" Style="{StaticResource FieldLabel}" />
+                                <DockPanel>
+                                    <Button x:Name="FolderButton" Click="OnChooseFolder" Content="Choose _folder…" DockPanel.Dock="Right" />
+                                    <TextBlock Margin="0,0,16,0" VerticalAlignment="Center" Foreground="{DynamicResource Text}" Text="{Binding FolderText}"
+                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding FolderText}" />
+                                </DockPanel>
+                                <TextBlock MinHeight="16" AutomationProperties.LiveSetting="Polite" Style="{StaticResource Hint}" Text="{Binding FolderStatus}" />
+                                <TextBlock Style="{StaticResource Hint}"
+                                           Text="The server keeps its own copy. If you change the files, choose the folder again to send the new ones." />
+                                <Label Margin="0,16,0,6" Content="Copy _to (optional)" Style="{StaticResource FieldLabel}" Target="{Binding ElementName=DestinationBox}" />
+                                <TextBox x:Name="DestinationBox" Text="{Binding Destination, UpdateSourceTrigger=PropertyChanged}" />
+                                <TextBlock Style="{StaticResource Hint}"
+                                           Text="Leave blank for a temporary folder that only administrators can open. PowerShell steps after this start in it, and it's removed when the sequence ends." />
+                                <TextBlock Style="{StaticResource Hint}"
+                                           Text="Or enter a folder to keep, such as C:\Tools. Files with the same name are replaced, and any others are left alone." />
                             </StackPanel>
 
                             <StackPanel Visibility="{Binding IsRestart, Converter={StaticResource VisibleIfTrue}, FallbackValue=Collapsed}">

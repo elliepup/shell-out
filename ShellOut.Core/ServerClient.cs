@@ -173,6 +173,64 @@ public sealed class ServerClient(string computer = "", string pipeName = ServerA
         return (await response.Content.ReadFromJsonAsync<string>(ServerApi.Json, cancel))!;
     }, cancel);
 
+    /// <summary>Copies a folder from this PC to the server, for a sequence to send to PCs.</summary>
+    public async Task<CopiedFolder> UploadFolderAsync(string path, IProgress<double>? progress, CancellationToken cancel)
+    {
+        const int maxFiles = 20_000;
+        FileInfo[] files;
+        try
+        {
+            files = await Task.Run(() => new DirectoryInfo(path).EnumerateFiles("*", Deployer.AllFiles).Take(maxFiles + 1).ToArray(), cancel);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new ServerException($"Couldn't read that folder: {ex.Message}", ex);
+        }
+        if (files.Length == 0) throw new ServerException("That folder is empty.");
+        if (files.Length > maxFiles) throw new ServerException($"That folder has more than {maxFiles:N0} files. Choose a smaller one, or put them in a ZIP file.");
+
+        var id = await SendAsync<string>(HttpMethod.Post, "folders", null, cancel);
+        try
+        {
+            long total = files.Sum(f => f.Length), sent = 0;
+            foreach (var file in files)
+            {
+                await GuardAsync(async () =>
+                {
+                    await using var stream = file.OpenRead();
+                    var before = sent;
+                    var report = new FileProgress(part => progress?.Report((before + part * stream.Length) / Math.Max(1, total)));
+                    using var request = new HttpRequestMessage(HttpMethod.Post,
+                        $"folders/{id}/files?path={Uri.EscapeDataString(Path.GetRelativePath(path, file.FullName))}")
+                        { Content = new StreamContent(new ProgressStream(stream, report), 1024 * 1024) };
+                    using var response = await _http.SendAsync(request, cancel);
+                    await CheckAsync(response, cancel);
+                    sent += stream.Length;
+                    return true;
+                }, cancel);
+            }
+            var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
+            return await SendAsync<CopiedFolder>(HttpMethod.Post, $"folders/{id}/finish?name={Uri.EscapeDataString(name)}", null, cancel);
+        }
+        catch
+        {
+            try
+            {
+                await SendAsync(HttpMethod.Delete, $"folders/{id}");
+            }
+            catch (ServerException)
+            {
+                // The server deletes it eventually.
+            }
+            throw;
+        }
+    }
+
+    private sealed class FileProgress(Action<double> report) : IProgress<double>
+    {
+        public void Report(double value) => report(value);
+    }
+
     public void Dispose() => _http.Dispose();
 
     private Task SendAsync(HttpMethod method, string path) => SendAsync<JsonElement?>(method, path, null, default);

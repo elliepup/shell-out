@@ -67,7 +67,7 @@ namespace ShellOut.Runner
                         FailedChecks = CheckEvaluator.GetFailures(job.Checks, CheckPhase.Before)
                     },
                     "install" => Install(job),
-                    "script" => ScriptRunner.Run(Folder, job.TimeLimitSeconds),
+                    "script" => ScriptRunner.Run(Folder, job.TimeLimitSeconds, job.StartIn),
                     _ => throw new ArgumentException($"Unknown step \"{step}\".")
                 };
             }

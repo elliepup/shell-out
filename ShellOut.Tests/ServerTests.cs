@@ -324,7 +324,7 @@ public sealed class ServerTests : IAsyncLifetime
         await Assert.ThrowsAsync<ServerException>(() => _client.SaveOptionsAsync(options with { HistoryDays = 5 }));
         options = options with { InstallerDays = 0, HistoryDays = 90, LeftoverDays = 1 };
         await _client.SaveOptionsAsync(options);
-        Assert.Equal("Keep unused installers: 30 days \u2192 forever; Keep history: forever \u2192 90 days; Remove leftover folders from PCs after: 7 days \u2192 1 day",
+        Assert.Equal("Keep unused files: 30 days \u2192 forever; Keep history: forever \u2192 90 days; Remove leftover folders from PCs after: 7 days \u2192 1 day",
             (await _client.GetChangesAsync()).Items[0].Description);
 
         // Used right away.

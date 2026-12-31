@@ -1083,8 +1083,8 @@
                                     <ComboBox x:Name="InstallerDaysList" AutomationProperties.Name="Keep unused installers" ItemsSource="{Binding InstallerDaysChoices}"
                                               SelectedValue="{Binding Options.InstallerDays, Mode=OneWay}" Style="{StaticResource SettingList}" />
                                     <StackPanel Style="{StaticResource SettingText}">
-                                        <TextBlock FontWeight="SemiBold" Text="Keep unused installers" />
-                                        <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="Old versions stay on the server for a while after an update. The Changes page lists what was deleted." />
+                                        <TextBlock FontWeight="SemiBold" Text="Keep unused files" />
+                                        <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="Installers and copied folders stay on the server for a while after they're replaced. The Changes page lists what was deleted." />
                                     </StackPanel>
                                 </DockPanel>
                                 <Border Style="{StaticResource SettingLine}" />

@@ -35,13 +35,19 @@ fails, add `/l*v install.log` to see why.
 ## Run several steps
 
 Choose **Add sequence** to do more than install one package, such as stopping a service, installing an app, creating a
-shortcut, waiting a minute, and starting the service again. Steps can run PowerShell, install a package, wait, or restart the PC.
-Deploy and schedule a sequence like a package.
+shortcut, waiting a minute, and starting the service again. Steps can run PowerShell, install a package, copy a folder,
+wait, or restart the PC. Deploy and schedule a sequence like a package.
 
 - If a step fails, the rest are skipped, except those set to **run even if an earlier step fails**. Retrying starts
   again from the first step.
 - Scripts run in Windows PowerShell as SYSTEM, so there's no signed-in user, mapped drives, or anyone to answer a prompt.
   They stop at the first error, and a script that ends with `exit` and a number other than 0 counts as failed.
+- **Copy a folder** is for installers that need other files next to them. PowerShell steps after it start in that folder,
+  even after a restart. It's a temporary folder that only administrators can open, and it's removed when the sequence ends.
+- PowerShell doesn't wait for most installers if you only type `.\setup.exe`. To wait, and to notice if one fails, choose
+  **Insert example > Run an installer and wait for it**.
+- You can copy to a folder that stays instead, such as `C:\Tools`. If Shell Out makes it, only administrators can change what's
+  in it. **Don't run anything from a folder that other people can change**, because scripts run as SYSTEM.
 - After a restart, the next step starts once the PC is back. If it isn't back within the time limit for installers in
   Settings, the sequence fails. That can happen if the PC asks for a BitLocker PIN when it starts.
 - Restarting closes the apps of people who are signed in, without saving, once the warning time is up. A sequence can't
@@ -112,8 +118,8 @@ be changed on the way, but only encrypted if file sharing on the server is set t
 
 Under **Settings > Cleanup**, choose how long the server keeps things. It checks once a day.
 
-- **Unused installers** are deleted 30 days after the last package stopped using them. This only covers installers that
-  Shell Out saved itself, in `C:\ProgramData\ShellOut\Packages`. Don't keep your own files there.
+- **Unused files** are installers and copied folders. They're deleted 30 days after the last package or sequence stopped using
+  them. This only covers what Shell Out saved itself, in `C:\ProgramData\ShellOut`. Don't keep your own files there.
 - **History** and logs are kept forever, unless you choose otherwise. The Changes page is always kept.
 - **Leftover folders** are what an interrupted deployment can leave on a PC, named `C:\Windows\ShellOut-` and a long code. The
   next deployment to that PC removes them if they're more than 7 days old and nothing is using them.

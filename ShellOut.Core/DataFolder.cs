@@ -16,6 +16,9 @@ public sealed record DataFolder(string Root)
     public string Database => Path.Combine(Root, "shellout.db");
     public string Catalog => Path.Combine(Root, "winget.db");
     public string Packages => Path.Combine(Root, "Packages");
+    /// <summary>Folders that sequences copy to PCs.</summary>
+    public string Folders => Path.Combine(Root, "Folders");
+    public string GetFolder(string id) => Path.Combine(Folders, id);
     public string Logs => Path.Combine(Root, "Logs");
     public string Settings => Path.Combine(Root, "server.json");
 
@@ -55,6 +58,13 @@ public sealed record DataFolder(string Root)
                 var target = Path.Combine(Packages, "Imported", package.Id.ToString(), Path.GetFileName(package.InstallerPath));
                 Copy(installer, target);
                 store.SavePackage(package with { InstallerPath = target });
+            }
+            foreach (var step in store.GetSequences().SelectMany(s => s.Steps).Where(s => s.Kind == StepKind.Copy).DistinctBy(s => s.FolderId))
+            {
+                var folder = new DirectoryInfo(source.GetFolder(step.FolderId));
+                if (!folder.Exists) messages.Add($"Couldn't find the copied folder {step.FolderName}.");
+                else foreach (var file in folder.EnumerateFiles("*", Deployer.AllFiles))
+                    Copy(file.FullName, Path.Combine(GetFolder(step.FolderId), Path.GetRelativePath(folder.FullName, file.FullName)));
             }
             foreach (var log in store.GetLogPaths())
             {

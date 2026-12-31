@@ -84,6 +84,25 @@ public sealed class CleanupTests : IDisposable
     }
 
     [Fact]
+    public void DeletesFoldersThatNoSequenceUses()
+    {
+        string AddFolder(string id)
+        {
+            Directory.CreateDirectory(Path.Combine(_data.GetFolder(id), "sub"));
+            File.WriteAllText(Path.Combine(_data.GetFolder(id), "sub", "x.txt"), "x");
+            return id;
+        }
+        var (used, unused, unfinished, mine) = (AddFolder(new('a', 32)), AddFolder(new('b', 32)), AddFolder(new string('c', 32) + ".new"), AddFolder("Mine"));
+        _store.SaveSequence(new(0, "S", [new() { Kind = StepKind.Copy, FolderId = used }]));
+        RunAfter(0);
+        RunAfter(29);
+        Assert.Equal(4, Directory.GetDirectories(_data.Folders).Length);
+        RunAfter(2);
+        Assert.Equal([used, mine], Directory.GetDirectories(_data.Folders).Select(Path.GetFileName).Order());
+        Assert.Equal("Deleted 2 copied folders that no sequence had used for 30 days", _store.GetChangesPage(new()).Items[0].Description);
+    }
+
+    [Fact]
     public void StartsOverWhenAnInstallerIsUsedAgain()
     {
         var file = Add("App.Id", "1.0", "app.msi");
