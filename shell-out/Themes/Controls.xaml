@@ -63,6 +63,33 @@
         <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
 
+    <!-- Rows of settings in a card -->
+    <Style x:Key="SettingRow" TargetType="DockPanel">
+        <Setter Property="MinHeight" Value="72" />
+        <Setter Property="Margin" Value="20,0" />
+    </Style>
+
+    <Style x:Key="SettingLine" TargetType="Border">
+        <Setter Property="Height" Value="1" />
+        <Setter Property="Background" Value="{DynamicResource Line}" />
+    </Style>
+
+    <Style x:Key="SettingText" TargetType="StackPanel">
+        <Setter Property="Margin" Value="0,12,24,12" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
+    <Style x:Key="EmptyText" BasedOn="{StaticResource Hint}" TargetType="TextBlock">
+        <Setter Property="MaxWidth" Value="420" />
+        <Setter Property="Margin" Value="24" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="LineHeight" Value="20" />
+        <Setter Property="HorizontalAlignment" Value="Center" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="TextAlignment" Value="Center" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+    </Style>
+
     <Style x:Key="Card" TargetType="Border">
         <Setter Property="Background" Value="{DynamicResource Surface}" />
         <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
@@ -251,6 +278,32 @@
     </Style>
 
     <!-- Text boxes -->
+    <Style TargetType="PasswordBox">
+        <Setter Property="MinHeight" Value="34" />
+        <Setter Property="Padding" Value="8,0" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Foreground" Value="{DynamicResource Text}" />
+        <Setter Property="CaretBrush" Value="{DynamicResource Text}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="PasswordBox">
+                    <Border x:Name="Field" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource LineStrong}" BorderThickness="1" CornerRadius="8">
+                        <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" Focusable="False" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Field" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Field" Property="Opacity" Value="0.5" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style TargetType="TextBox">
         <Setter Property="MinHeight" Value="34" />
         <Setter Property="Padding" Value="8,0" />
@@ -967,7 +1020,7 @@
     </Style>
 
     <Style x:Key="WindowBase" TargetType="local:AppWindow">
-        <Setter Property="Icon" Value="/shell-out;component/Assets/logo.ico" />
+        <Setter Property="Icon" Value="../Assets/logo.ico" />
         <Setter Property="Background" Value="{DynamicResource Canvas}" />
         <Setter Property="Foreground" Value="{DynamicResource Text}" />
         <Setter Property="FontFamily" Value="{StaticResource TextFont}" />

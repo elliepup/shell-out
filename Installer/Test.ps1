@@ -34,13 +34,50 @@ Assert 'the server runs after installing' ((Get-Service $service).Status -eq 'Ru
 Assert 'the account is allowed' ((Get-Content "$data\server.json" -Raw).Contains([Security.Principal.WindowsIdentity]::GetCurrent().User.Value))
 Assert 'ordinary users cannot open its data' (-not ((Get-Acl $data).Access.IdentityReference.Value -match 'Users$'))
 
-& sc.exe config $service obj= 'NT AUTHORITY\NetworkService' | Out-Null
-Assert 'the account was changed for the test' ($LASTEXITCODE -eq 0)
+$program = "$env:ProgramFiles\Shell Out Server"
+$server = "$program\ShellOut.Server.exe"
+Assert 'the control panel is in the Start menu' (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Shell Out Server.lnk")
+Assert 'the icon starts at sign-in' (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\Shell Out Server.lnk")
+
+$password = "T3st!$([guid]::NewGuid())"
+New-LocalUser shellout-test -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+'wrong' | & $server account '.\shellout-test' 2>&1 | Out-Host
+Assert 'a wrong password is refused' ($LASTEXITCODE -eq 1 -and (Get-Account) -eq 'LocalSystem' -and (Get-Service $service).Status -eq 'Running')
+$password | & $server account '.\shellout-test' | Out-Host
+Assert 'the server runs as another account' ($LASTEXITCODE -eq 0 -and (Get-Account) -like '*\shellout-test' -and (Get-Service $service).Status -eq 'Running')
+
+# Who can connect to the server, as Windows writes it.
+function Get-PipeAccess([string]$Name = 'ShellOut') {
+    $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $Name, 'InOut')
+    try {
+        $pipe.Connect(20000)
+        [IO.Pipes.PipesAclExtensions]::GetAccessControl($pipe).GetSecurityDescriptorSddlForm('Access')
+    }
+    finally { $pipe.Dispose() }
+}
+function Test-Remote { -not (Get-PipeAccess).Contains('(D;') }
+$before = Test-Remote
+& $server remote on --require-signing | Out-Host
+Assert 'other PCs can connect right away' ($LASTEXITCODE -eq 0 -and -not $before -and (Test-Remote))
+& $server allow 'BUILTIN\Backup Operators' Operator | Out-Host
+Assert 'an account is allowed right away' ($LASTEXITCODE -eq 0 -and (Get-PipeAccess).Contains(';BO)'))
+& $server remote off | Out-Host
+Assert 'other PCs are refused again' ($LASTEXITCODE -eq 0 -and -not (Test-Remote))
+& $server restart | Out-Host
+Assert 'the server restarts' ($LASTEXITCODE -eq 0 -and (Get-Service $service).Status -eq 'Running')
+
+$icon = Start-Process "$program\ShellOut.Manager.exe" --tray -PassThru
+$panel = Start-Process "$program\ShellOut.Manager.exe" -PassThru
+Start-Sleep 8
+Assert 'the icon runs' (-not $icon.HasExited)
+Assert 'the control panel opens' (-not $panel.HasExited -and $panel.MainWindowTitle -eq 'Shell Out Server')
+
 Invoke-Installer /i $newServer
+Assert 'updating closes the icon and the control panel' ($icon.HasExited -and $panel.HasExited)
 Assert 'the server runs after updating' ((Get-Service $service).Status -eq 'Running')
-Assert 'updating keeps the account' ((Get-Account) -like '*NetworkService')
+Assert 'updating keeps the account' ((Get-Account) -like '*\shellout-test')
 Assert 'updating keeps who is allowed' ((Get-Content "$data\server.json" -Raw).Contains([Security.Principal.WindowsIdentity]::GetCurrent().User.Value))
-$file = (Get-Item "$env:ProgramFiles\Shell Out Server\ShellOut.Server.exe").VersionInfo
+$file = (Get-Item $server).VersionInfo
 Assert "the program is $Version" ($file.ProductVersion -like "$Version*")
 Assert 'only one version is listed' (@(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'Shell Out Server').Count -eq 1)
 
@@ -56,5 +93,6 @@ Stop-Process -Id $app.Id
 Invoke-Installer /x $newApp
 Invoke-Installer /x $newServer
 Assert 'removing takes the service away' (-not (Get-Service $service -ErrorAction SilentlyContinue))
-Assert 'removing takes the program away' (-not (Test-Path "$env:ProgramFiles\Shell Out Server\ShellOut.Server.exe"))
+Assert 'removing takes the program away' (-not (Test-Path $program))
+Assert 'removing takes the shortcuts away' (-not (Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'Shell Out*'))
 Assert 'removing keeps the data' (Test-Path "$data\shellout.db")

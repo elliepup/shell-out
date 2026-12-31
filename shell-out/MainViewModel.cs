@@ -7,58 +7,6 @@ namespace shell_out;
 
 public enum TargetState { Waiting, Running, Success, Skipped, Warning, Failure }
 
-public abstract class Observable : INotifyPropertyChanged
-{
-    public event PropertyChangedEventHandler? PropertyChanged;
-
-    protected void Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
-    {
-        if (EqualityComparer<T>.Default.Equals(field, value)) return;
-        field = value;
-        Notify(name);
-    }
-
-    protected void Notify(string? name) => PropertyChanged?.Invoke(this, new(name));
-}
-
-/// <summary>Words dates and accounts the way people say them.</summary>
-public static class Friendly
-{
-    public static string Date(DateTimeOffset at)
-    {
-        var date = at.LocalDateTime;
-        var day = (date.Date - DateTime.Today).Days switch
-        {
-            0 => "Today",
-            1 => "Tomorrow",
-            -1 => "Yesterday",
-            _ => date.ToString(date.Year == DateTime.Today.Year ? "MMM d" : "MMM d, yyyy")
-        };
-        return $"{day}, {date:t}";
-    }
-
-    /// <summary>For a heading above everything from that day.</summary>
-    public static string Day(DateTimeOffset at)
-    {
-        var date = at.LocalDateTime.Date;
-        return (DateTime.Today - date).Days switch
-        {
-            0 => "Today",
-            1 => "Yesterday",
-            _ => date.ToString(date.Year == DateTime.Today.Year ? "dddd, MMMM d" : "MMMM d, yyyy")
-        };
-    }
-
-    public static string Count(int computers) => computers == 1 ? "1 PC" : $"{computers:N0} PCs";
-
-    public static string Time(DateTimeOffset at) => at.LocalDateTime.ToString("t");
-
-    public static string ExactDate(DateTimeOffset at) => at.LocalDateTime.ToString("f");
-
-    /// <summary>Leaves out the domain.</summary>
-    public static string Account(string account) => account[(account.LastIndexOf('\\') + 1)..];
-}
-
 /// <summary>One PC in the current deployment.</summary>
 public sealed class TargetRow(string computer) : Observable
 {
@@ -313,26 +261,6 @@ public sealed record Allowed(bool Deploy, bool Schedule, bool Groups, bool Packa
         permissions.Contains(Permission.Settings), permissions.Contains(Permission.Access));
 }
 
-/// <summary>A person or group that can use the server, worded for display.</summary>
-public sealed class AccessRow(AccessEntry entry, Role? role)
-{
-    public AccessEntry Entry => entry;
-    public string Name { get; } = Friendly.Account(entry.Name);
-    public string Account => entry.Name;
-    public string RoleName { get; } = role?.Name ?? "No role";
-    public string RoleDescription { get; } = role?.Describe() ?? "Their role was removed, so they can't connect.";
-}
-
-/// <summary>A role, worded for display.</summary>
-public sealed class RoleRow(Role role, int uses)
-{
-    public Role Role => role;
-    public string Name => role.Name;
-    public string Description { get; } = role.Describe();
-    public string Uses { get; } = uses == 0 ? "Not used" : uses == 1 ? "Used once" : $"Used {uses} times";
-    public bool IsCustom => !role.IsBuiltIn;
-}
-
 /// <summary>A choice in a list, such as "30 minutes".</summary>
 public sealed record Choice(string Text, int Value);
 
@@ -363,6 +291,7 @@ public sealed class MainViewModel : Observable
         _collapsed = [.. collapsedGroups ?? []];
         History = new(ReloadLists);
         Changes = new(ReloadLists);
+        Access = new(() => _server, RefreshAsync);
     }
 
     /// <summary>Raised when someone opens or closes a group, with the ones now closed.</summary>
@@ -381,8 +310,7 @@ public sealed class MainViewModel : Observable
     public ObservableCollection<ComputerGroupRow> ComputerGroups { get; } = [];
 
     /// <summary>Only loaded for people who can choose who has access.</summary>
-    public ObservableCollection<AccessRow> AccessRows { get; } = [];
-    public ObservableCollection<RoleRow> RoleRows { get; } = [];
+    public AccessModel Access { get; }
 
     public Allowed Allowed
     {
@@ -523,7 +451,7 @@ public sealed class MainViewModel : Observable
 
     /// <summary>What to do if there's no connection.</summary>
     public string ConnectionHint => "This window connects by itself once the server is ready." + (_server.Computer == ""
-        ? " To set it up on this PC, run ShellOut.Server.exe install as an administrator. Or choose a server on another PC."
+        ? " If it's installed on this PC, open Shell Out Server from the Start menu to start it. Or choose a server on another PC."
         : "");
 
     /// <summary>Switches to another server and forgets everything about the old one.</summary>
@@ -537,8 +465,7 @@ public sealed class MainViewModel : Observable
             _runId = null;
             _packagesRevision = _historyRevision = _schedulesRevision = 0;
             Allowed = Allowed.Nothing;
-            AccessRows.Clear();
-            RoleRows.Clear();
+            Access.Show(new([], []));
             Items.Clear();
             Targets.Clear();
             History.Reset();
@@ -578,7 +505,7 @@ public sealed class MainViewModel : Observable
         {
             var state = await _server.GetStateAsync(_runId);
             var allowed = Allowed.From(state.Permissions);
-            if (allowed.Access && (!Allowed.Access || state.PackagesRevision != _packagesRevision)) ShowAccess(await _server.GetAccessAsync());
+            if (allowed.Access && (!Allowed.Access || state.PackagesRevision != _packagesRevision)) Access.Show(await _server.GetAccessAsync());
             Allowed = allowed;
             AccessDescription = $"{string.Join(" and ", state.Roles)}. {new Role("", "", state.Permissions).Describe()}";
             // Load the lists again after midnight, or "Today" would be wrong.
@@ -616,8 +543,8 @@ public sealed class MainViewModel : Observable
                 : state.UpdateError ?? (state.UpdatesCheckedAt is { } checkedAt
                     ? $"Checked for updates: {Friendly.Date(checkedAt)}" : "Updates haven't been checked yet.");
             AccountMessage = state.Account.EndsWith(@"\SYSTEM", StringComparison.OrdinalIgnoreCase)
-                ? "The server runs as Local System, which usually can't reach other PCs. To change that, open Services, "
-                  + "then Shell Out Server > Properties > Log On."
+                ? "The server runs as Local System, which usually can't reach other PCs. To change that, open "
+                  + "Shell Out Server from the Start menu on the server's PC."
                 : $"The server deploys as {state.Account}.";
             (IsConnected, HasFailed) = (true, false);
         }
@@ -734,26 +661,6 @@ public sealed class MainViewModel : Observable
     {
         foreach (var name in new[] { nameof(CanDeploy), nameof(CanSchedule), nameof(DeployLabel), nameof(GroupsLabel), nameof(ComputersHint) })
             Notify(name);
-    }
-
-    private void ShowAccess(AccessState access)
-    {
-        AccessRows.Clear();
-        foreach (var entry in access.Entries) AccessRows.Add(new(entry, access.Roles.FirstOrDefault(r => r.Id == entry.RoleId)));
-        RoleRows.Clear();
-        foreach (var role in access.Roles) RoleRows.Add(new(role, access.Entries.Count(e => e.RoleId == role.Id)));
-    }
-
-    public async Task RemoveAccessAsync(AccessEntry entry)
-    {
-        await _server.RemoveAccessAsync(entry.Sid);
-        await RefreshAsync();
-    }
-
-    public async Task RemoveRoleAsync(Role role)
-    {
-        await _server.RemoveRoleAsync(role.Id);
-        await RefreshAsync();
     }
 
     private void ShowComputerGroups(ComputerGroup[] groups)

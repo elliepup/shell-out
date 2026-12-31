@@ -32,7 +32,7 @@ public static class Theme
     /// <param name="name">Light, Dark, or HighContrast.</param>
     public static void Use(Application app, string name)
     {
-        var source = new Uri($"/shell-out;component/Themes/{name}.xaml", UriKind.Relative);
+        var source = new Uri($"/{typeof(Theme).Assembly.GetName().Name};component/Themes/{name}.xaml", UriKind.Relative);
         if (_colors?.Source == source) return;
         var colors = new ResourceDictionary { Source = source };
         var merged = app.Resources.MergedDictionaries;

@@ -22,11 +22,12 @@ function Invoke-DotNet {
     if ($LASTEXITCODE -ne 0) { throw "dotnet $($args[0]) failed." }
 }
 
-$projects = [ordered]@{ App = 'shell-out'; Server = 'ShellOut.Server' }
+$installers = 'App', 'Server'
 if (-not $SkipPublish) {
     if (Test-Path $work) { Remove-Item $work -Recurse -Force }
-    foreach ($name in $projects.Keys) {
-        Invoke-DotNet publish (Join-Path $root $projects[$name]) -c Release -r win-x64 --self-contained '-p:DebugType=none' "-p:Version=$Version" -o (Join-Path $work $name)
+    # The control panel goes in the server's folder, where they share .NET's files.
+    foreach ($item in ('shell-out', 'App'), ('ShellOut.Manager', 'Server'), ('ShellOut.Server', 'Server')) {
+        Invoke-DotNet publish (Join-Path $root $item[0]) -c Release -r win-x64 --self-contained '-p:DebugType=none' "-p:Version=$Version" -o (Join-Path $work $item[1])
     }
 }
 
@@ -39,7 +40,7 @@ Set-Content $license "{\rtf1\ansi{\fonttbl{\f0 Segoe UI;}}\f0\fs18 $text}" -Enco
 
 # Packing is slow, so do both at once.
 $numbers = $Version -replace '-.*'
-$projects.Keys | ForEach-Object -ThrottleLimit 2 -Parallel {
+$installers | ForEach-Object -ThrottleLimit 2 -Parallel {
     # Anything dotnet writes as an error would count as a failure, even a notice, so go by its exit code.
     $ErrorActionPreference = 'Continue'
     $folder = Join-Path $using:PSScriptRoot $_
@@ -49,6 +50,6 @@ $projects.Keys | ForEach-Object -ThrottleLimit 2 -Parallel {
     if ($LASTEXITCODE -ne 0) { throw "Couldn't build the $_ installer." }
     Copy-Item -ErrorAction Stop (Join-Path $folder "bin\Release\ShellOut-$_.msi") (Join-Path $using:Output "ShellOut-$_-$using:Version.msi") -Force
 }
-foreach ($name in $projects.Keys) {
+foreach ($name in $installers) {
     if (-not (Test-Path (Join-Path $Output "ShellOut-$name-$Version.msi"))) { throw "The $name installer is missing." }
 }

@@ -1,4 +1,5 @@
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <!-- Never change the upgrade code, or new versions would install beside old ones. -->
   <Package Name="Shell Out Server" Manufacturer="Nicholas Tabb" Version="$(Version)" UpgradeCode="5D1B6A52-3C0E-4E55-8E0C-0B1D9C7A4E22" Scope="perMachine">
     <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
@@ -20,6 +21,10 @@
       <ComponentGroupRef Id="Program" />
     </Feature>
 
+    <!-- Its icon may be running for anyone who's signed in, which would keep its files in use. -->
+    <util:CloseApplication Id="CloseManager" Target="ShellOut.Manager.exe" CloseMessage="yes" ElevatedCloseMessage="yes" TerminateProcess="0"
+                           RebootPrompt="no" Timeout="5" />
+
     <!--
       The server sets up its own service. Windows Installer could, but it would put the service's account back to
       Local System with every update.
@@ -39,7 +44,13 @@
     <ui:WixUI Id="WixUI_Minimal" />
     <WixVariable Id="WixUILicenseRtf" Value="$(License)" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
-              Value="If this is a new server, choose the account it deploys with and who can use it. The README explains how." />
+              Value="On a new server, use the control panel to choose the account it deploys with and who can use it." />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open the control panel" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <CustomAction Id="OpenManager" FileRef="ManagerExe" ExeCommand="" Return="asyncNoWait" Impersonate="yes" />
+    <UI>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="OpenManager" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
   </Package>
 
   <Fragment>
@@ -49,8 +60,16 @@
         <!-- Unlocks the files. The server starts itself again when it's set up. -->
         <ServiceControl Id="StopServer" Name="ShellOutServer" Stop="both" Wait="yes" />
       </Component>
+      <Component>
+        <File Id="ManagerExe" Source="$(Files)\ShellOut.Manager.exe" KeyPath="yes">
+          <Shortcut Name="Shell Out Server" Directory="ProgramMenuFolder" WorkingDirectory="INSTALLFOLDER" Icon="Logo.exe" Advertise="yes" />
+          <!-- The icon in the notification area. It only appears for administrators. -->
+          <Shortcut Name="Shell Out Server" Directory="StartupFolder" Arguments="--tray" WorkingDirectory="INSTALLFOLDER" Icon="Logo.exe" Advertise="yes" />
+        </File>
+      </Component>
       <Files Include="$(Files)\**">
         <Exclude Files="$(Files)\ShellOut.Server.exe" />
+        <Exclude Files="$(Files)\ShellOut.Manager.exe" />
       </Files>
     </ComponentGroup>
   </Fragment>

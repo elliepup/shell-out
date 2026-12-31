@@ -201,29 +201,6 @@
             </Setter>
         </Style>
 
-        <Style x:Key="EmptyText" BasedOn="{StaticResource Hint}" TargetType="TextBlock">
-            <Setter Property="MaxWidth" Value="420" />
-            <Setter Property="Margin" Value="24" />
-            <Setter Property="FontSize" Value="13" />
-            <Setter Property="LineHeight" Value="20" />
-            <Setter Property="HorizontalAlignment" Value="Center" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-            <Setter Property="TextAlignment" Value="Center" />
-            <Setter Property="IsHitTestVisible" Value="False" />
-        </Style>
-
-        <Style x:Key="SettingRow" TargetType="DockPanel">
-            <Setter Property="MinHeight" Value="72" />
-            <Setter Property="Margin" Value="20,0" />
-        </Style>
-        <Style x:Key="SettingLine" TargetType="Border">
-            <Setter Property="Height" Value="1" />
-            <Setter Property="Background" Value="{DynamicResource Line}" />
-        </Style>
-        <Style x:Key="SettingText" TargetType="StackPanel">
-            <Setter Property="Margin" Value="0,12,24,12" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-        </Style>
         <Style x:Key="SettingList" BasedOn="{StaticResource {x:Type ComboBox}}" TargetType="ComboBox">
             <Setter Property="Width" Value="180" />
             <Setter Property="VerticalAlignment" Value="Center" />
@@ -408,67 +385,6 @@
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding LogPath}" Value="{x:Null}">
                     <Setter TargetName="LogButton" Property="Visibility" Value="Hidden" />
-                </DataTrigger>
-            </DataTemplate.Triggers>
-        </DataTemplate>
-
-        <DataTemplate DataType="{x:Type local:AccessRow}">
-            <StackPanel>
-                <Border x:Name="TopLine" Style="{StaticResource SettingLine}" />
-                <Grid MinHeight="56" Margin="20,8,12,8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition />
-                        <ColumnDefinition Width="72" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Margin="0,0,24,0" VerticalAlignment="Center">
-                        <TextBlock TextTrimming="CharacterEllipsis" ToolTip="{Binding Account}">
-                            <Run FontWeight="SemiBold" Text="{Binding Name, Mode=OneWay}" />
-                            <Run Foreground="{DynamicResource TextTertiary}" Text="{Binding RoleName, Mode=OneWay, StringFormat=· {0}}" />
-                        </TextBlock>
-                        <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="{Binding RoleDescription}" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal">
-                        <Button Margin="0,0,4,0" AutomationProperties.Name="Edit" Click="OnEditAccess" Content="&#xE70F;"
-                                Style="{StaticResource IconButton}" ToolTip="Change role" />
-                        <Button AutomationProperties.Name="Remove" Click="OnRemoveAccess" Content="&#xE74D;"
-                                Style="{StaticResource IconButton}" ToolTip="Remove access" />
-                    </StackPanel>
-                </Grid>
-            </StackPanel>
-            <DataTemplate.Triggers>
-                <DataTrigger Binding="{Binding RelativeSource={RelativeSource PreviousData}}" Value="{x:Null}">
-                    <Setter TargetName="TopLine" Property="Visibility" Value="Collapsed" />
-                </DataTrigger>
-            </DataTemplate.Triggers>
-        </DataTemplate>
-
-        <DataTemplate DataType="{x:Type local:RoleRow}">
-            <StackPanel>
-                <Border x:Name="TopLine" Style="{StaticResource SettingLine}" />
-                <Grid MinHeight="56" Margin="20,8,12,8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition />
-                        <ColumnDefinition Width="72" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Margin="0,0,24,0" VerticalAlignment="Center">
-                        <TextBlock TextTrimming="CharacterEllipsis">
-                            <Run FontWeight="SemiBold" Text="{Binding Name, Mode=OneWay}" />
-                            <Run Foreground="{DynamicResource TextTertiary}" Text="{Binding Uses, Mode=OneWay, StringFormat=· {0}}" />
-                        </TextBlock>
-                        <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="{Binding Description}" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal"
-                                Visibility="{Binding IsCustom, Converter={StaticResource VisibleIfTrue}}">
-                        <Button Margin="0,0,4,0" AutomationProperties.Name="Edit" Click="OnEditRole" Content="&#xE70F;"
-                                Style="{StaticResource IconButton}" ToolTip="Edit" />
-                        <Button AutomationProperties.Name="Remove" Click="OnRemoveRole" Content="&#xE74D;"
-                                Style="{StaticResource IconButton}" ToolTip="Remove" />
-                    </StackPanel>
-                </Grid>
-            </StackPanel>
-            <DataTemplate.Triggers>
-                <DataTrigger Binding="{Binding RelativeSource={RelativeSource PreviousData}}" Value="{x:Null}">
-                    <Setter TargetName="TopLine" Property="Visibility" Value="Collapsed" />
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
@@ -1090,47 +1006,7 @@
             </TabItem>
 
             <TabItem x:Name="AccessTab" Header="Access" Tag="&#xE716;" Visibility="{Binding Allowed.Access, Converter={StaticResource VisibleIfTrue}}">
-                <DockPanel>
-                    <DockPanel Margin="0,0,0,20" DockPanel.Dock="Top" LastChildFill="False">
-                        <StackPanel>
-                            <TextBlock Style="{StaticResource PageTitle}" Text="Access" />
-                            <TextBlock Margin="0,4,0,0" FontSize="13" Style="{StaticResource Hint}"
-                                       Text="Who can use this server, and what they can do. Administrators of the server's PC can always do everything." />
-                        </StackPanel>
-                        <Button VerticalAlignment="Bottom" Click="OnAddAccess" Content="_Give access" DockPanel.Dock="Right" Tag="&#xE710;" />
-                    </DockPanel>
-                    <ScrollViewer Margin="0,0,-16,0" Padding="0,0,16,0" Focusable="False">
-                        <StackPanel>
-                            <Border Style="{StaticResource Card}">
-                                <Grid>
-                                    <ItemsControl AutomationProperties.Name="People and groups" ItemsSource="{Binding AccessRows}" Focusable="False" />
-                                    <TextBlock Text="Only administrators of the server's PC can use it so far. Give access to a person or a group from Active Directory.">
-                                        <TextBlock.Style>
-                                            <Style BasedOn="{StaticResource EmptyText}" TargetType="TextBlock">
-                                                <Setter Property="Visibility" Value="Collapsed" />
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding AccessRows.Count}" Value="0">
-                                                        <Setter Property="Visibility" Value="Visible" />
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </TextBlock.Style>
-                                    </TextBlock>
-                                </Grid>
-                            </Border>
-                            <DockPanel Margin="0,28,0,10" LastChildFill="False">
-                                <StackPanel>
-                                    <TextBlock Style="{StaticResource Heading}" Text="Roles" />
-                                    <TextBlock Margin="0,2,0,0" Style="{StaticResource Hint}" Text="Someone with several roles can do everything that any of them allows." />
-                                </StackPanel>
-                                <Button VerticalAlignment="Bottom" Click="OnAddRole" Content="Add _role" DockPanel.Dock="Right" Tag="&#xE710;" />
-                            </DockPanel>
-                            <Border Style="{StaticResource Card}">
-                                <ItemsControl AutomationProperties.Name="Roles" ItemsSource="{Binding RoleRows}" Focusable="False" />
-                            </Border>
-                        </StackPanel>
-                    </ScrollViewer>
-                </DockPanel>
+                <local:AccessView DataContext="{Binding Access}" />
             </TabItem>
 
             <TabItem Margin="0" Padding="0,8,0,0" BorderThickness="0,1,0,0" DockPanel.Dock="Bottom" Header="Settings" Tag="&#xE713;">

@@ -15,26 +15,23 @@ Download both installers from the latest [release](../../releases):
 They don't need .NET. To update, run the newer installers. Update both, because an older app can't use a newer server.
 Updating stops deployments that are running, and keeps the service's account, settings, packages, and history.
 
-On a new server, there are two more things to do:
+On a new server, open **Shell Out Server** from the Start menu. That's the server's control panel, and it needs an
+administrator.
 
-1. **Choose the account that deployments use.** In **Services**, open **Shell Out Server > Properties > Log On** and enter an
-   account with local admin rights on the PCs you deploy to.
-2. **Choose who can use it.** In a terminal opened with **Run as administrator**:
+1. Next to **Account**, choose **Change** and enter an account with local admin rights on the PCs you deploy to. Give it only
+   that, and don't use a domain admin.
+2. On the **Access** page, give people or groups a role.
 
-   ```
-   cd "C:\Program Files\Shell Out Server"
-   .\ShellOut.Server.exe allow "DOMAIN\Shell Out Admins"
-   ```
-
-Then restart the service. From then on, they can give other people access in the app, on the **Access** page. A new group
-membership only counts after signing out and in again.
+You can also start and stop the server there, and let other PCs connect. An icon in the notification area shows administrators
+of that PC whether the server is running.
 
 Both can be installed silently: `msiexec /i ShellOut-Server-1.0.0.msi /qn ALLOW="DOMAIN\Shell Out Admins"`. If setup
 fails, add `/l*v install.log` to see why.
 
 ## Choose who can do what
 
-On the **Access** page, give people or Active Directory groups a role. Changes apply right away.
+On the **Access** page, in the app or in the server's control panel, give people or Active Directory groups a role. Changes
+apply right away, but someone you add to a group has to sign out and in again first.
 
 - **Viewer** can see everything, including scripts and logs, but not change anything.
 - **Operator** can also deploy, schedule, and manage groups of PCs, using the packages and sequences that are there.
@@ -44,8 +41,8 @@ On the **Access** page, give people or Active Directory groups a role. Changes a
 **Someone who can edit packages or sequences, or choose who has access, is close to having full control.** What they change can
 run as SYSTEM on every PC the server can manage, even if they can't deploy it themselves.
 
-Administrators of the server's PC can always do everything, so you can't be locked out. They need to run the app with **Run as
-administrator**, or have a role as well. In a terminal, `ShellOut.Server.exe allow "DOMAIN\Help Desk" Operator` gives a role too, once you restart the service.
+Administrators of the server's PC can always do everything, so you can't be locked out. Use the server's control panel, or run
+the app with **Run as administrator**.
 If someone loses access, what they scheduled keeps running until someone removes it.
 
 ## Run several steps
@@ -107,15 +104,8 @@ History and Changes search everything the server has recorded, not only what's l
 
 ## Use a server on another PC
 
-Both PCs need to be in the same domain. Install the server there as above. Then, on the server, in a terminal opened with
-**Run as administrator**, let apps on other PCs connect:
-
-```
-cd "C:\Program Files\Shell Out Server"
-.\ShellOut.Server.exe remote on
-```
-
-Restart the service. In the app, choose the server at the bottom left and enter the server's name.
+Both PCs need to be in the same domain. Install the server there as above. In its control panel, next to **Connections from
+other PCs**, choose **Turn on**. Then, in the app on your PC, choose the server at the bottom left and enter the server's name.
 
 ### Move from your own PC
 
@@ -139,6 +129,20 @@ Under **Settings > Cleanup**, choose how long the server keeps things. It checks
 - **History** and logs are kept forever, unless you choose otherwise. The Changes page is always kept.
 - **Leftover folders** are what an interrupted deployment can leave on a PC, named `C:\Windows\ShellOut-` and a long code. The
   next deployment to that PC removes them if they're more than 7 days old and nothing is using them.
+
+## Use the command line
+
+`ShellOut.Server.exe`, in `C:\Program Files\Shell Out Server`, does everything the control panel does. Run it in a terminal opened
+with **Run as administrator**:
+
+```
+.\ShellOut.Server.exe account "DOMAIN\svc-shellout"
+.\ShellOut.Server.exe allow "DOMAIN\Help Desk" Operator
+.\ShellOut.Server.exe remote on --require-signing
+.\ShellOut.Server.exe restart
+```
+
+The first one asks for the password. In a script, send it through the pipeline, so it doesn't show up in a list of running programs.
 
 ## Build it
 
